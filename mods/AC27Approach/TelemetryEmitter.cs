@@ -34,7 +34,7 @@ namespace AC27Approach;
 ///   flightDirection ← Aircraft.IsArrival (1) / departure (0)
 ///   controlSeat     ← Aircraft.CurrentRadioChannel.Type (Ramp..Apron → 1..7)
 ///   seatSequence    ← 1-based order within the seat group (as emitted)
-///   telemetryStatus ← IsWaitingForCommands→2, IsHandoffPending→3, parked→4/5, else 1
+///   telemetryStatus ← IsWaitingForCommands→2, GetAvailableContactCommand→3, parked→4/5, else 1
 ///   position/nose   ← Aircraft.Position / .Direction
 ///   taxiSpeed       ← Aircraft.TaxiSpeed.Value
 ///   airSpeedKnot    ← Aircraft.AirSpeedKnot.Value
@@ -481,7 +481,7 @@ internal sealed class TelemetryEmitter : MonoBehaviour
         if (waiting) return StatusActionRequired;
 
         bool handoff = false;
-        try { handoff = AircraftRadioTransferPolicy.IsHandoffPending(ac.CurrentRadioChannel, ac.JurisdictionRadioChannel?.CurrentValue); } catch { }
+        try { handoff = IsHandoffPending(ac); } catch { }
         if (handoff) return StatusHandoffPending;
 
         if (IsParked(ac))
@@ -492,6 +492,21 @@ internal sealed class TelemetryEmitter : MonoBehaviour
         }
 
         return StatusActive;
+    }
+
+    /// <summary>
+    /// True when the aircraft has a pending radio handoff (a contact command is
+    /// available to transfer it to another frequency).
+    /// Isolated with NoInlining so a future rename/removal on
+    /// <see cref="AircraftRadioTransferPolicy"/> degrades gracefully to false
+    /// (caught by <see cref="Status"/>) instead of throwing a JIT-time
+    /// MissingMethodException that kills the entire telemetry feed.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool IsHandoffPending(Aircraft ac)
+    {
+        var cmd = AircraftRadioTransferPolicy.GetAvailableContactCommand(ac);
+        return cmd != null && cmd.HasValue;
     }
 
     private static bool IsParked(Aircraft ac)

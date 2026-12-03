@@ -23,7 +23,7 @@ A BepInEx 6 IL2CPP plugin (`com.ac27.approach`) that live-patches aircraft in Ai
 
 ```
 mods/AC27Approach/
-├── Plugin.cs             # BepInEx plugin entry (v1.0.4), Harmony patch setup, component registration
+├── Plugin.cs             # BepInEx plugin entry (v1.0.5), Harmony patch setup, component registration
 ├── Patches.cs            # Harmony postfixes/prefixes + UDP command datagram dispatch + click-to-focus
 ├── OverrideController.cs # Per-tick heading/altitude/speed overrides, clear_for_appr handoff, level reset
 ├── ParamTrace.cs         # 1 s parameter trace (track command) + cfa BEFORE/AFTER/watch dumps
@@ -48,7 +48,7 @@ The csproj auto-copies `AC27Approach.dll` to `<GameDir>\BepInEx\plugins\` (root,
 Verify load in `<GameDir>\BepInEx\LogOutput.log`:
 
 ```
-[Info   :   BepInEx] Loading [AC27Approach 1.0.4]
+[Info   :   BepInEx] Loading [AC27Approach 1.0.5]
 [Info   :AC27Approach] [AC27Approach] Aircraft.Step (postfix): applied
 [Info   :AC27Approach] [AC27Approach] View hijack (Aircraft3D.SetDirection): applied
 [Info   :AC27Approach] [AC27Approach] Channel lock (Aircraft.set_Direction): applied
