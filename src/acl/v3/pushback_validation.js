@@ -431,10 +431,39 @@ function buildNavigationFromStaticData(staticData, schema, options = {}) {
     }
   }
 
-  // Index FixedTaxiNavigationPoints by RelatedStand
+  // Index navigation points by Stand identifier (supports both typed v3 nav points and legacy FixedTaxiNavigationPoint)
+  const usesTypedNav = typeof schema.usesTypedNavigationPoints === 'function'
+    ? schema.usesTypedNavigationPoints()
+    : Boolean(schema.getType && schema.getType('ContextCross.Models.StandNavigationPoint'));
+
+  function getPushbackNavPositionTuple(navObj) {
+    if (!navObj || typeof navObj !== 'object') return null;
+    if (navObj.$type === 'ContextCross.Models.PushbackNavigationPoint') {
+      const nodeObj = resolveGraphNode(navObj.Node, stIdx);
+      return nodeObj ? unwrapReactive(nodeObj.ReactivePosition, stIdx) : null;
+    }
+    return navObj.Position;
+  }
+
   const standPointsByStand = new Map();
   const pushbackPointsByStand = new Map();
   for (const { pk, obj } of taxiNavPoints) {
+    if (obj.$type === 'ContextCross.Models.StandNavigationPoint') {
+      const stRef = resolveGraphNode(obj.Stand, stIdx);
+      const rel = stRef ? String(stRef.Identifier ?? '').trim() : '';
+      if (!rel) continue;
+      if (!standPointsByStand.has(rel)) standPointsByStand.set(rel, []);
+      standPointsByStand.get(rel).push({ pk, obj });
+      continue;
+    }
+    if (obj.$type === 'ContextCross.Models.PushbackNavigationPoint') {
+      const stRef = resolveGraphNode(obj.Stand, stIdx);
+      const rel = stRef ? String(stRef.Identifier ?? '').trim() : '';
+      if (!rel) continue;
+      if (!pushbackPointsByStand.has(rel)) pushbackPointsByStand.set(rel, []);
+      pushbackPointsByStand.get(rel).push({ pk, obj });
+      continue;
+    }
     const rel = String(obj.RelatedStand ?? '').trim();
     if (!rel) continue;
     const t = Number(obj.Type);
@@ -576,7 +605,7 @@ function buildNavigationFromStaticData(staticData, schema, options = {}) {
     const acPosX = noseX - standDirX * wheelBaseMeters;
     const acPosZ = noseZ - standDirZ * wheelBaseMeters;
 
-    const pbPosTuple = pushbackNavObj.Position;
+    const pbPosTuple = getPushbackNavPositionTuple(pushbackNavObj);
     if (!Array.isArray(pbPosTuple) || pbPosTuple.length < 3) {
       return { ok: false, reason: 'Pushback navigation point is missing Q32.32 Position' };
     }
@@ -823,6 +852,10 @@ function buildNavigationFromStaticData(staticData, schema, options = {}) {
       .join(',');
     const stPts = (standPointsByStand.get(ident) || [])
       .map((p) => {
+        if (p.obj.$type === 'ContextCross.Models.StandNavigationPoint') {
+          const ref = resolveGraphNode(p.obj.Stand, stIdx);
+          return `${p.pk}:StandNav:${ref?.Identifier || ''}`;
+        }
         const ref = resolveGraphNode(p.obj.Reference, stIdx);
         return `${p.pk}:${p.obj.Type}:${ref?.Identifier || ref?.PK || ''}@${rawTupleKey(p.obj.Position)}`;
       })
@@ -830,6 +863,10 @@ function buildNavigationFromStaticData(staticData, schema, options = {}) {
       .join(',');
     const pbPts = (pushbackPointsByStand.get(ident) || [])
       .map((p) => {
+        if (p.obj.$type === 'ContextCross.Models.PushbackNavigationPoint') {
+          const ref = resolveGraphNode(p.obj.Node, stIdx);
+          return `${p.pk}:PushbackNav:${ref?.PK || ''}@${rawTupleKey(getPushbackNavPositionTuple(p.obj))}`;
+        }
         const ref = resolveGraphNode(p.obj.Reference, stIdx);
         return `${p.pk}:${p.obj.Type}:${ref?.PK || ''}@${rawTupleKey(p.obj.Position)}`;
       })
@@ -876,9 +913,10 @@ function buildNavigationFromStaticData(staticData, schema, options = {}) {
       locs.push(sLoc ? `start:${wb}:${sLoc.segmentPk}:${sLoc.fraction.toFixed(6)}:${sLoc.dist.toFixed(4)}` : `start:${wb}:null`);
     }
     for (const pbPt of pushbackPointsByStand.get(ident) || []) {
-      if (!Array.isArray(pbPt.obj.Position) || pbPt.obj.Position.length < 3) continue;
-      const px = decodeQ32(pbPt.obj.Position[0]);
-      const pz = decodeQ32(pbPt.obj.Position[2]);
+      const pbTuple = getPushbackNavPositionTuple(pbPt.obj);
+      if (!Array.isArray(pbTuple) || pbTuple.length < 3) continue;
+      const px = decodeQ32(pbTuple[0]);
+      const pz = decodeQ32(pbTuple[2]);
       const eLoc = tryProject(px, pz, true, 3);
       locs.push(eLoc ? `end:${pbPt.pk}:${eLoc.segmentPk}:${eLoc.fraction.toFixed(6)}:${eLoc.dist.toFixed(4)}` : `end:${pbPt.pk}:null`);
     }
@@ -931,15 +969,39 @@ function buildNavigationFromStaticData(staticData, schema, options = {}) {
       return { issues, paths };
     }
 
-    // Confirm stand FixedTaxiNavigationPoint (Type = 4) exists and matches TailPosition
+    // Confirm stand navigation point exists and targets this stand
     const stPts = standPointsByStand.get(ident) || [];
     if (stPts.length === 0) {
       issues.push({
         standIdentifier: ident,
         standName,
         pushbackPk: `taxi-navigation:stand:${ident}`,
-        reason: `Missing stand FixedTaxiNavigationPoint (Type=4, RelatedStand="${ident}")`,
+        reason: usesTypedNav
+          ? `Missing stand StandNavigationPoint (Stand="${ident}")`
+          : `Missing stand FixedTaxiNavigationPoint (Type=4, RelatedStand="${ident}")`,
       });
+    } else if (usesTypedNav) {
+      for (const sp of stPts) {
+        if (sp.obj.$type !== 'ContextCross.Models.StandNavigationPoint') {
+          issues.push({
+            standIdentifier: ident,
+            standName,
+            pushbackPk: sp.pk,
+            reason: `Stand navigation point has unexpected $type "${sp.obj.$type}"`,
+          });
+          continue;
+        }
+        const refObj = resolveGraphNode(sp.obj.Stand, stIdx);
+        const refIdent = refObj ? String(refObj.Identifier ?? '').trim() : '';
+        if (refObj !== standObj && refIdent !== ident) {
+          issues.push({
+            standIdentifier: ident,
+            standName,
+            pushbackPk: sp.pk,
+            reason: `Stand navigation point Stand does not target stand "${ident}"`,
+          });
+        }
+      }
     } else {
       for (const sp of stPts) {
         const refObj = resolveGraphNode(sp.obj.Reference, stIdx);
@@ -1023,23 +1085,32 @@ function buildNavigationFromStaticData(staticData, schema, options = {}) {
 
     for (const pbNode of pbNodes) {
       const pbNodePk = String(pbNode.PK ?? '');
-      const matchingNav = pbPts.find((p) => {
-        if (Number(p.obj.Type) !== 3) return false;
-        const refNode = resolveGraphNode(p.obj.Reference, stIdx);
-        return refNode && String(refNode.PK ?? '') === pbNodePk;
-      });
+      const matchingNav = usesTypedNav
+        ? pbPts.find((p) => {
+            if (p.obj.$type !== 'ContextCross.Models.PushbackNavigationPoint') return false;
+            const refNode = resolveGraphNode(p.obj.Node, stIdx);
+            return refNode && String(refNode.PK ?? '') === pbNodePk;
+          })
+        : pbPts.find((p) => {
+            if (Number(p.obj.Type) !== 3) return false;
+            const refNode = resolveGraphNode(p.obj.Reference, stIdx);
+            return refNode && String(refNode.PK ?? '') === pbNodePk;
+          });
       if (!matchingNav) {
         issues.push({
           standIdentifier: ident,
           standName,
           pushbackPk: `taxi-navigation:pushback:${ident}:${pbNode.OsmId ?? pbNodePk}`,
-          reason: `No FixedTaxiNavigationPoint (Type=3, RelatedStand="${ident}") references pushback node "${pbNodePk}"`,
+          reason: usesTypedNav
+            ? `No PushbackNavigationPoint (Stand="${ident}") references pushback node "${pbNodePk}"`
+            : `No FixedTaxiNavigationPoint (Type=3, RelatedStand="${ident}") references pushback node "${pbNodePk}"`,
         });
         continue;
       }
 
       const nTuple = unwrapReactive(pbNode.ReactivePosition, stIdx);
-      if (!Array.isArray(nTuple) || nTuple.length < 3 || !Array.isArray(matchingNav.obj.Position) || matchingNav.obj.Position.length < 3) {
+      const navPosTuple = getPushbackNavPositionTuple(matchingNav.obj);
+      if (!Array.isArray(nTuple) || nTuple.length < 3 || !Array.isArray(navPosTuple) || navPosTuple.length < 3) {
         issues.push({
           standIdentifier: ident,
           standName,
@@ -1048,18 +1119,20 @@ function buildNavigationFromStaticData(staticData, schema, options = {}) {
         });
         continue;
       }
-      const nx = decodeQ32(nTuple[0]);
-      const nz = decodeQ32(nTuple[2]);
-      const px = decodeQ32(matchingNav.obj.Position[0]);
-      const pz = decodeQ32(matchingNav.obj.Position[2]);
-      if (Math.hypot(nx - px, nz - pz) > NAV_COORD_SYNC_TOLERANCE_M) {
-        issues.push({
-          standIdentifier: ident,
-          standName,
-          pushbackPk: matchingNav.pk,
-          reason: `Pushback limit point Position (${px.toFixed(3)}, ${pz.toFixed(3)}) does not match node "${pbNodePk}" (${nx.toFixed(3)}, ${nz.toFixed(3)})`,
-        });
-        continue;
+      if (!usesTypedNav) {
+        const nx = decodeQ32(nTuple[0]);
+        const nz = decodeQ32(nTuple[2]);
+        const px = decodeQ32(navPosTuple[0]);
+        const pz = decodeQ32(navPosTuple[2]);
+        if (Math.hypot(nx - px, nz - pz) > NAV_COORD_SYNC_TOLERANCE_M) {
+          issues.push({
+            standIdentifier: ident,
+            standName,
+            pushbackPk: matchingNav.pk,
+            reason: `Pushback limit point Position (${px.toFixed(3)}, ${pz.toFixed(3)}) does not match node "${pbNodePk}" (${nx.toFixed(3)}, ${nz.toFixed(3)})`,
+          });
+          continue;
+        }
       }
 
       for (const wb of testWbs) {

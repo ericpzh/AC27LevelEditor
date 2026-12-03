@@ -4,9 +4,25 @@
  * Keys validation and type metadata directly off `header.schemaHash`.
  */
 const { sha256 } = require('../framing');
+const schema2bd31dff = require('./schema_2bd31dff.json');
 const schemaCa34c2ab = require('./schema_ca34c2ab.json');
+const schemaCdbc147d = require('./schema_cdbc147d.json');
+const schemaEcf78707 = require('./schema_ecf78707.json');
 
-const TARGET_SCHEMA_HASH = 'ca34c2ab4444042a719e43df7896794fd87ceb05977556bd405dc51e59721510';
+const SCHEMA_HASH_2BD31DFF = '2bd31dff243a58d3cd57383c3cd14c696b25ab763109571d6c573903baa91b88';
+const SCHEMA_HASH_CA34C2AB = 'ca34c2ab4444042a719e43df7896794fd87ceb05977556bd405dc51e59721510';
+const SCHEMA_HASH_CDBC147D = 'cdbc147d1b263b5decbed2440db7111d0b5c29907483b684da06ac37c4bd595e';
+const SCHEMA_HASH_ECF78707 = 'ecf78707229810626c3c9a93a9e0003ef2a6a98de1e36ad41675f5e1a05d044b';
+
+const TARGET_SCHEMA_HASH = SCHEMA_HASH_CA34C2AB;
+const LATEST_SCHEMA_HASH = SCHEMA_HASH_ECF78707;
+const BUNDLED_SCHEMAS = [
+  [SCHEMA_HASH_2BD31DFF, schema2bd31dff],
+  [SCHEMA_HASH_CA34C2AB, schemaCa34c2ab],
+  [SCHEMA_HASH_CDBC147D, schemaCdbc147d],
+  [SCHEMA_HASH_ECF78707, schemaEcf78707],
+];
+const SUPPORTED_SCHEMA_HASHES = BUNDLED_SCHEMAS.map(([hash]) => hash);
 
 class SchemaError extends Error {
   constructor(message, details = {}) {
@@ -72,6 +88,27 @@ class CompiledSchema {
     return Object.prototype.hasOwnProperty.call(this.types, typeName) ? this.types[typeName] : null;
   }
 
+  hasType(typeName) {
+    return this.getType(typeName) !== null;
+  }
+
+  hasMember(typeName, memberName) {
+    const def = this.getType(typeName);
+    return Boolean(def && def.members && Object.prototype.hasOwnProperty.call(def.members, memberName));
+  }
+
+  /**
+   * True for v3 schemas (e.g. `ecf78707`) that replace legacy `FixedTaxiNavigationPoint`
+   * with typed `StandNavigationPoint`, `PushbackNavigationPoint`,
+   * `RunwayEntryNavigationPoint`, and `RunwayExitNavigationPoint` entities.
+   */
+  usesTypedNavigationPoints() {
+    return (
+      this.hasType('ContextCross.Models.StandNavigationPoint') &&
+      this.hasType('ContextCross.Models.PushbackNavigationPoint')
+    );
+  }
+
   /**
    * True iff a slot of `typeName` requires an explicit `"$type"` discriminator
    * on inline JSON objects in graph documents.
@@ -130,13 +167,15 @@ class CompiledSchema {
 const REGISTRY = new Map();
 
 (function registerBuiltInSchemas() {
-  const actualHash = computeSchemaHash(schemaCa34c2ab);
-  if (actualHash !== TARGET_SCHEMA_HASH) {
-    throw new SchemaError(
-      `Bundled v3 schema hash mismatch: expected ${TARGET_SCHEMA_HASH}, computed ${actualHash}`
-    );
+  for (const [expectedHash, rawSchema] of BUNDLED_SCHEMAS) {
+    const actualHash = computeSchemaHash(rawSchema);
+    if (actualHash !== expectedHash) {
+      throw new SchemaError(
+        `Bundled v3 schema hash mismatch: expected ${expectedHash}, computed ${actualHash}`
+      );
+    }
+    REGISTRY.set(expectedHash, new CompiledSchema(expectedHash, rawSchema));
   }
-  REGISTRY.set(TARGET_SCHEMA_HASH, new CompiledSchema(TARGET_SCHEMA_HASH, schemaCa34c2ab));
 })();
 
 function getSchemaForHash(schemaHash) {
@@ -157,6 +196,12 @@ function getSchemaForHash(schemaHash) {
 
 module.exports = {
   TARGET_SCHEMA_HASH,
+  LATEST_SCHEMA_HASH,
+  SUPPORTED_SCHEMA_HASHES,
+  SCHEMA_HASH_2BD31DFF,
+  SCHEMA_HASH_CA34C2AB,
+  SCHEMA_HASH_CDBC147D,
+  SCHEMA_HASH_ECF78707,
   SchemaError,
   SchemaValidationError,
   CompiledSchema,

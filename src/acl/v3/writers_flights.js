@@ -628,6 +628,7 @@ function synthesizeDepartureAircraft({
   sharedEmptyStringArr,
   sharedEmptyEventsArr,
   sharedEmptyCmdsArr,
+  hasSelectedTowPosition = true,
 }) {
   const standKey = String(fl.Stand || '').trim();
   const standGeom = standMetersMap.get(standKey)
@@ -678,7 +679,7 @@ function synthesizeDepartureAircraft({
     SelectedPushbackLimitPosition: null,
     SelectedRunwayEntryIndex: -1,
     SelectedRunwayExitIndex: -1,
-    SelectedTowPosition: null,
+    ...(hasSelectedTowPosition ? { SelectedTowPosition: null } : {}),
     TaxiPathStartingPosition: [0, 0, 0],
     _direction: makeReactive(dirTuple),
     _flightDirection: makeReactive(0),
@@ -722,6 +723,7 @@ function synthesizeArrivalAircraft({
   sharedEmptyStringArr,
   sharedEmptyEventsArr,
   sharedEmptyCmdsArr,
+  hasSelectedTowPosition = true,
 }) {
   const star = String(fl.Airway || '').trim();
   const runway = String(fl.Runway || '').trim();
@@ -870,7 +872,7 @@ function synthesizeArrivalAircraft({
     SelectedPushbackLimitPosition: null,
     SelectedRunwayEntryIndex: -1,
     SelectedRunwayExitIndex: -1,
-    SelectedTowPosition: null,
+    ...(hasSelectedTowPosition ? { SelectedTowPosition: null } : {}),
     TaxiPathStartingPosition: [0, 0, 0],
     _direction: makeReactive(encodeDirection3({ x: dirVec.x, y: 0, z: dirVec.z })),
     _flightDirection: makeReactive(1),
@@ -1321,6 +1323,7 @@ function applyFlightEdits(container, editIntent, context = {}) {
       }
 
       // Synthesize fresh runtime Aircraft + AircraftAnimator when active at `snapshotSec`
+      const hasSelectedTowPosition = schema.hasMember('ContextCross.Aircrafts.Aircraft', 'SelectedTowPosition');
       if (dep) {
         const obSec = timeStrToSeconds(fl.OffBlockTime);
         if (snapshotSec != null && obSec != null && obSec <= snapshotSec && !nowDocked) {
@@ -1338,6 +1341,7 @@ function applyFlightEdits(container, editIntent, context = {}) {
           sharedEmptyStringArr,
           sharedEmptyEventsArr,
           sharedEmptyCmdsArr,
+          hasSelectedTowPosition,
         });
         if (built) {
           nextAcByReg.set(reg, built.acObj);
@@ -1355,6 +1359,7 @@ function applyFlightEdits(container, editIntent, context = {}) {
           sharedEmptyStringArr,
           sharedEmptyEventsArr,
           sharedEmptyCmdsArr,
+          hasSelectedTowPosition,
         });
         if (built) {
           nextAcByReg.set(reg, built.acObj);

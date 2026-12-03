@@ -36,6 +36,12 @@ const {
 } = require('../../src/acl/v3/q32');
 const {
   TARGET_SCHEMA_HASH,
+  LATEST_SCHEMA_HASH,
+  SUPPORTED_SCHEMA_HASHES,
+  SCHEMA_HASH_2BD31DFF,
+  SCHEMA_HASH_CA34C2AB,
+  SCHEMA_HASH_CDBC147D,
+  SCHEMA_HASH_ECF78707,
   SchemaError,
   SchemaValidationError,
   computeSchemaHash,
@@ -58,13 +64,44 @@ const {
 } = require('../fixtures/v3/synthetic_v3');
 
 describe('GATCARC4 v3 — Schema Registry & Hash Canonicalization', () => {
-  it('computes the exact target SHA-256 for the bundled wire schema', () => {
-    const schema = getSchemaForHash(TARGET_SCHEMA_HASH);
-    expect(computeSchemaHash(schema.raw)).toBe(TARGET_SCHEMA_HASH);
-    expect(schema.isPolymorphicSlot('ContextCross.Saves.Serialization.IPkStaticEntity')).toBe(true);
-    expect(schema.isPolymorphicSlot('ContextCross.Events.AircraftEvent')).toBe(true);
-    expect(schema.isPolymorphicSlot('ContextCross.Models.Runway+Entry')).toBe(false);
-    expect(schema.isPolymorphicSlot('ContextCross.Saves.LevelMetaData')).toBe(false);
+  it('computes exact SHA-256 and exposes capability metadata for every bundled wire schema', () => {
+    expect(SUPPORTED_SCHEMA_HASHES).toEqual([
+      SCHEMA_HASH_2BD31DFF,
+      SCHEMA_HASH_CA34C2AB,
+      SCHEMA_HASH_CDBC147D,
+      SCHEMA_HASH_ECF78707,
+    ]);
+    expect(LATEST_SCHEMA_HASH).toBe(SCHEMA_HASH_ECF78707);
+
+    for (const hash of SUPPORTED_SCHEMA_HASHES) {
+      const s = getSchemaForHash(hash);
+      expect(computeSchemaHash(s.raw)).toBe(hash);
+      expect(s.isPolymorphicSlot('ContextCross.Saves.Serialization.IPkStaticEntity')).toBe(true);
+      expect(s.isPolymorphicSlot('ContextCross.Events.AircraftEvent')).toBe(true);
+      expect(s.isPolymorphicSlot('ContextCross.Models.Runway+Entry')).toBe(false);
+      expect(s.isPolymorphicSlot('ContextCross.Saves.LevelMetaData')).toBe(false);
+    }
+
+    const legacy = getSchemaForHash(TARGET_SCHEMA_HASH);
+    expect(legacy.usesTypedNavigationPoints()).toBe(false);
+    expect(legacy.hasMember('ContextCross.Aircrafts.Aircraft', 'SelectedTowPosition')).toBe(true);
+    expect(legacy.hasMember('ContextCross.Saves.LevelConfig', 'taxiNavigationDataFile')).toBe(true);
+
+    const mid = getSchemaForHash(SCHEMA_HASH_CDBC147D);
+    expect(mid.usesTypedNavigationPoints()).toBe(false);
+    expect(mid.hasMember('ContextCross.Aircrafts.Aircraft', 'SelectedTowPosition')).toBe(false);
+    expect(mid.hasMember('ContextCross.Models.FixedTaxiNavigationPoint', 'CrossTaxiwayNames')).toBe(false);
+    expect(mid.hasMember('ContextCross.Saves.LevelConfig', 'taxiNavigationDataFile')).toBe(false);
+
+    const latest = getSchemaForHash(SCHEMA_HASH_ECF78707);
+    expect(latest.usesTypedNavigationPoints()).toBe(true);
+    expect(latest.hasType('ContextCross.Models.FixedTaxiNavigationPoint')).toBe(false);
+    expect(latest.hasType('ContextCross.Models.StandNavigationPoint')).toBe(true);
+    expect(latest.hasType('ContextCross.Models.PushbackNavigationPoint')).toBe(true);
+    expect(latest.hasType('ContextCross.Models.RunwayEntryNavigationPoint')).toBe(true);
+    expect(latest.hasType('ContextCross.Models.RunwayExitNavigationPoint')).toBe(true);
+    expect(latest.hasMember('ContextCross.Aircrafts.Aircraft', 'SelectedTowPosition')).toBe(false);
+    expect(latest.hasMember('ContextCross.Saves.LevelConfig', 'taxiNavigationDataFile')).toBe(false);
   });
 
   it('rejects missing or unsupported schema hashes with SchemaError', () => {

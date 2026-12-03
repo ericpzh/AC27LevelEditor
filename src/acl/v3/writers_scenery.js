@@ -539,8 +539,9 @@ function reconcileRuntimeFramesForScenery(
           }
         }
 
-        // `SelectedPushbackLimitPosition` & `SelectedTowPosition`: nullable FixedTaxiNavigationPoint pk refs
+        // `SelectedPushbackLimitPosition` & `SelectedTowPosition`: nullable taxi-nav pk refs
         for (const navField of ['SelectedPushbackLimitPosition', 'SelectedTowPosition']) {
+          if (!Object.prototype.hasOwnProperty.call(ent, navField)) continue;
           const refVal = ent[navField];
           if (refVal && isRefObject(refVal) && isPkRefString(refVal.$ref)) {
             const parsed = parsePkRef(refVal.$ref);
@@ -678,6 +679,9 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
   };
 
   const schema = getSchemaForHash(container.header.schemaHash);
+  const usesTypedNav = schema.usesTypedNavigationPoints();
+  const navHasCrossTaxiway = !usesTypedNav && schema.hasMember('ContextCross.Models.FixedTaxiNavigationPoint', 'CrossTaxiwayNames');
+  const navHasDirection = !usesTypedNav && schema.hasMember('ContextCross.Models.FixedTaxiNavigationPoint', 'Direction');
   const preStaticData = container.staticData;
   const workingStaticData = cloneWireValue(preStaticData);
   const preStaticIdx = indexDocumentGraph(workingStaticData, schema.roots.static, schema);
@@ -703,19 +707,21 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
     return { obj, origId, idx };
   });
 
-  // Shared `System.String[]` empty array for FixedTaxiNavigationPoint.CrossTaxiwayNames
+  // Shared `System.String[]` empty array for FixedTaxiNavigationPoint.CrossTaxiwayNames (legacy schemas)
   let sharedCrossTaxiwayArr = null;
-  for (const [pk, obj] of origPkEntries) {
-    if (pk.startsWith('taxi-navigation:') && obj?.CrossTaxiwayNames) {
-      const arrWrap = resolveGraphNode(obj.CrossTaxiwayNames, preStaticIdx);
-      if (arrWrap && Array.isArray(arrWrap.values) && arrWrap.values.length === 0) {
-        sharedCrossTaxiwayArr = arrWrap;
-        break;
+  if (navHasCrossTaxiway) {
+    for (const [pk, obj] of origPkEntries) {
+      if (pk.startsWith('taxi-navigation:') && obj?.CrossTaxiwayNames) {
+        const arrWrap = resolveGraphNode(obj.CrossTaxiwayNames, preStaticIdx);
+        if (arrWrap && Array.isArray(arrWrap.values) && arrWrap.values.length === 0) {
+          sharedCrossTaxiwayArr = arrWrap;
+          break;
+        }
       }
     }
-  }
-  if (!sharedCrossTaxiwayArr) {
-    sharedCrossTaxiwayArr = makeTypedArray('System.String[]', []);
+    if (!sharedCrossTaxiwayArr) {
+      sharedCrossTaxiwayArr = makeTypedArray('System.String[]', []);
+    }
   }
 
   const deletedPks = new Set([...(mm.deletedPks || []), ...(mm.deletedAirwayPks || [])]);
@@ -887,6 +893,7 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
   const deadAirwayNodeCoords = new Map(); // anodeObj -> { x, z }
   const liveAirwayNodeByCoord = new Map(); // coordKey -> anodeObj
   const deadStandObjs = new Set();
+  const deadRunwayObjs = new Set();
 
   for (const [pk, obj] of origPkEntries) {
     if (!obj) continue;
@@ -911,6 +918,8 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
       }
     } else if (pref === 'stand' && pkToDelete.has(pk)) {
       deadStandObjs.add(obj);
+    } else if (pref === 'runway' && pkToDelete.has(pk)) {
+      deadRunwayObjs.add(obj);
     }
   }
 
@@ -1007,6 +1016,7 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
 
         if (nextTh.length < 2 || nextTh.some((x) => !x) || nextEdge.length < 2 || nextEdge.some((x) => !x) || !nextTd || !nextLp) {
           pkToDelete.add(pk);
+          deadRunwayObjs.add(obj);
           const physObj = resolveGraphNode(obj.PhysicalRunwayStaticItem, preStaticIdx);
           if (physObj?.PhysicalName) droppedRunwayPhys.add(physObj.PhysicalName);
           refGateDirty = true;
@@ -1189,6 +1199,58 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
   let droppedTaxiNavCount = 0;
   for (const [pk, obj] of origPkEntries) {
     if (!obj || pkToDelete.has(pk) || pkPrefix(pk) !== 'taxi-navigation') continue;
+    if (usesTypedNav) {
+      const navType = obj.$type;
+      if (navType === 'ContextCross.Models.StandNavigationPoint') {
+        const standTarget = resolveGraphNode(obj.Stand, preStaticIdx);
+        const stIdent = standTarget ? String(standTarget.Identifier || '').trim() : '';
+        if (!standTarget || deadStandObjs.has(standTarget) || (stIdent && !liveStandIdents.has(stIdent))) {
+          pkToDelete.add(pk);
+          droppedTaxiNavCount++;
+        }
+        continue;
+      }
+      if (navType === 'ContextCross.Models.PushbackNavigationPoint') {
+        const standTarget = resolveGraphNode(obj.Stand, preStaticIdx);
+        const stIdent = standTarget ? String(standTarget.Identifier || '').trim() : '';
+        if (!standTarget || deadStandObjs.has(standTarget) || (stIdent && !liveStandIdents.has(stIdent))) {
+          pkToDelete.add(pk);
+          droppedTaxiNavCount++;
+          continue;
+        }
+        const nodeTarget = resolveGraphNode(obj.Node, preStaticIdx);
+        if (!nodeTarget) {
+          pkToDelete.add(pk);
+          droppedTaxiNavCount++;
+          if (stIdent) directlyAffectedStandIdents.add(stIdent);
+        } else if (deadTaxiNodeCoords.has(nodeTarget)) {
+          const twin = resolveReplacementTaxiNode(nodeTarget);
+          if (twin) {
+            obj.Node = twin;
+            refGateDirty = true;
+            if (stIdent) directlyAffectedStandIdents.add(stIdent);
+          } else {
+            pkToDelete.add(pk);
+            droppedTaxiNavCount++;
+            if (stIdent) directlyAffectedStandIdents.add(stIdent);
+          }
+        }
+        continue;
+      }
+      if (
+        navType === 'ContextCross.Models.RunwayEntryNavigationPoint' ||
+        navType === 'ContextCross.Models.RunwayExitNavigationPoint'
+      ) {
+        const rwTarget = resolveGraphNode(obj.Runway, preStaticIdx);
+        if (!rwTarget || deadRunwayObjs.has(rwTarget)) {
+          pkToDelete.add(pk);
+          droppedTaxiNavCount++;
+        }
+        continue;
+      }
+      continue;
+    }
+
     if (obj.RelatedStand && !liveStandIdents.has(String(obj.RelatedStand).trim())) {
       pkToDelete.add(pk);
       droppedTaxiNavCount++;
@@ -1196,7 +1258,7 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
     }
     const refTarget = resolveGraphNode(obj.Reference, preStaticIdx);
     if (refTarget) {
-      if (deadStandObjs.has(refTarget)) {
+      if (deadStandObjs.has(refTarget) || deadRunwayObjs.has(refTarget)) {
         pkToDelete.add(pk);
         droppedTaxiNavCount++;
         continue;
@@ -1596,22 +1658,24 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
         }
       }
     } else if (pref === 'taxi-navigation') {
-      if (obj.RelatedRunway && oldNameToNewName.has(obj.RelatedRunway)) {
-        obj.RelatedRunway = oldNameToNewName.get(obj.RelatedRunway);
-      }
-      const refTarget = resolveGraphNode(obj.Reference, preStaticIdx);
-      if (Number(obj.Type) === 4 && refTarget && refTarget.$type === 'ContextCross.Models.Stand') {
-        const tailNode = resolveGraphNode(refTarget.TailPosition, preStaticIdx);
-        const mv = movedNodeObjs.get(tailNode);
-        if (mv) {
-          obj.Position = encodeUpdatedPosition3(obj.Position, mv.x, mv.z);
-          if (obj.RelatedStand) directlyAffectedStandIdents.add(String(obj.RelatedStand).trim());
+      if (!usesTypedNav) {
+        if (obj.RelatedRunway && oldNameToNewName.has(obj.RelatedRunway)) {
+          obj.RelatedRunway = oldNameToNewName.get(obj.RelatedRunway);
         }
-      } else if (Number(obj.Type) === 3 && refTarget) {
-        const mv = movedNodeObjs.get(refTarget);
-        if (mv) {
-          obj.Position = encodeUpdatedPosition3(obj.Position, mv.x, mv.z);
-          if (obj.RelatedStand) directlyAffectedStandIdents.add(String(obj.RelatedStand).trim());
+        const refTarget = resolveGraphNode(obj.Reference, preStaticIdx);
+        if (Number(obj.Type) === 4 && refTarget && refTarget.$type === 'ContextCross.Models.Stand') {
+          const tailNode = resolveGraphNode(refTarget.TailPosition, preStaticIdx);
+          const mv = movedNodeObjs.get(tailNode);
+          if (mv) {
+            obj.Position = encodeUpdatedPosition3(obj.Position, mv.x, mv.z);
+            if (obj.RelatedStand) directlyAffectedStandIdents.add(String(obj.RelatedStand).trim());
+          }
+        } else if (Number(obj.Type) === 3 && refTarget) {
+          const mv = movedNodeObjs.get(refTarget);
+          if (mv) {
+            obj.Position = encodeUpdatedPosition3(obj.Position, mv.x, mv.z);
+            if (obj.RelatedStand) directlyAffectedStandIdents.add(String(obj.RelatedStand).trim());
+          }
         }
       }
     }
@@ -1797,21 +1861,29 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
 
     const tailCoord = graph.nodes[stand.tailIdx];
     const standNavPk = `taxi-navigation:stand:${ident}`;
-    const standNavPos = tailCoord
-      ? encodeGuToPosition3({ x: tailCoord.x, y: 0, z: tailCoord.z })
-      : [...(getTaxiwayNodeRawTuple(tailObj, preStaticIdx) || [0, 0, 0])];
-    workingPkEntries.push([standNavPk, {
-      $type: 'ContextCross.Models.FixedTaxiNavigationPoint',
-      CrossTaxiwayNames: sharedCrossTaxiwayArr,
-      Direction: null,
-      PK: standNavPk,
-      Position: standNavPos,
-      Reference: standObj,
-      RelatedRunway: '',
-      RelatedStand: ident,
-      TaxiwayName: '',
-      Type: 4,
-    }]);
+    if (usesTypedNav) {
+      workingPkEntries.push([standNavPk, {
+        $type: 'ContextCross.Models.StandNavigationPoint',
+        PK: standNavPk,
+        Stand: standObj,
+      }]);
+    } else {
+      const standNavPos = tailCoord
+        ? encodeGuToPosition3({ x: tailCoord.x, y: 0, z: tailCoord.z })
+        : [...(getTaxiwayNodeRawTuple(tailObj, preStaticIdx) || [0, 0, 0])];
+      workingPkEntries.push([standNavPk, {
+        $type: 'ContextCross.Models.FixedTaxiNavigationPoint',
+        ...(navHasCrossTaxiway ? { CrossTaxiwayNames: sharedCrossTaxiwayArr } : {}),
+        ...(navHasDirection ? { Direction: null } : {}),
+        PK: standNavPk,
+        Position: standNavPos,
+        Reference: standObj,
+        RelatedRunway: '',
+        RelatedStand: ident,
+        TaxiwayName: '',
+        Type: 4,
+      }]);
+    }
 
     for (let p = 0; p < (stand.pushbackIdxs || []).length; p++) {
       const pbIdx = stand.pushbackIdxs[p];
@@ -1819,18 +1891,27 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
       const pbCoord = graph.nodes[pbIdx];
       if (!pbNodeObj || !pbCoord || pbNodeObj.OsmId == null) continue;
       const pbNavPk = `taxi-navigation:pushback:${ident}:${pbNodeObj.OsmId}`;
-      workingPkEntries.push([pbNavPk, {
-        $type: 'ContextCross.Models.FixedTaxiNavigationPoint',
-        CrossTaxiwayNames: sharedCrossTaxiwayArr,
-        Direction: null,
-        PK: pbNavPk,
-        Position: encodeGuToPosition3({ x: pbCoord.x, y: 0, z: pbCoord.z }),
-        Reference: pbNodeObj,
-        RelatedRunway: '',
-        RelatedStand: ident,
-        TaxiwayName: '',
-        Type: 3,
-      }]);
+      if (usesTypedNav) {
+        workingPkEntries.push([pbNavPk, {
+          $type: 'ContextCross.Models.PushbackNavigationPoint',
+          Node: pbNodeObj,
+          PK: pbNavPk,
+          Stand: standObj,
+        }]);
+      } else {
+        workingPkEntries.push([pbNavPk, {
+          $type: 'ContextCross.Models.FixedTaxiNavigationPoint',
+          ...(navHasCrossTaxiway ? { CrossTaxiwayNames: sharedCrossTaxiwayArr } : {}),
+          ...(navHasDirection ? { Direction: null } : {}),
+          PK: pbNavPk,
+          Position: encodeGuToPosition3({ x: pbCoord.x, y: 0, z: pbCoord.z }),
+          Reference: pbNodeObj,
+          RelatedRunway: '',
+          RelatedStand: ident,
+          TaxiwayName: '',
+          Type: 3,
+        }]);
+      }
     }
 
     const pType = stand.parkingType != null ? Number(stand.parkingType) : 1;
@@ -2075,6 +2156,144 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
 
       obj.Entries = makeTypedArray('ContextCross.Models.Runway+Entry[]', nextEntries);
       obj.Exits = makeTypedArray('ContextCross.Models.Runway+Exit[]', nextExits);
+    }
+  }
+
+  // Reconcile typed `RunwayEntryNavigationPoint` & `RunwayExitNavigationPoint` with live Runway Entries/Exits
+  if (usesTypedNav && (runwayEntriesDirty || runwayDirty || hasNew || refGateDirty || deadRunwayObjs.size > 0)) {
+    let minNavNum = -90000;
+    const usedNavPks = new Set();
+    for (const entry of workingPkEntries) {
+      if (!entry) continue;
+      const pk = entry[0];
+      if (pkPrefix(pk) !== 'taxi-navigation') continue;
+      usedNavPks.add(pk);
+      const m = /:(-?\d+)$/.exec(pk);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (Number.isFinite(n) && n < minNavNum) minNavNum = n;
+      }
+    }
+    let nextNavNum = minNavNum - 1;
+    const allocNavPk = (kind) => {
+      while (true) {
+        const cand = `taxi-navigation:${kind}:${nextNavNum--}`;
+        if (!usedNavPks.has(cand)) {
+          usedNavPks.add(cand);
+          return cand;
+        }
+      }
+    };
+
+    const entrySig = (en) => {
+      if (!en) return '';
+      const h = resolveGraphNode(en.HoldingPosition, preStaticIdx);
+      const l = resolveGraphNode(en.LineUpPosition, preStaticIdx);
+      const d = resolveGraphNode(en.DefinePoint, preStaticIdx);
+      return `${en.Name || ''}|${h?.PK || ''}|${l?.PK || ''}|${d?.PK || ''}`;
+    };
+    const exitSig = (ex) => {
+      if (!ex) return '';
+      const ePos = resolveGraphNode(ex.ExitPosition, preStaticIdx);
+      const h = resolveGraphNode(ex.HoldingPosition, preStaticIdx);
+      const d = resolveGraphNode(ex.DefinePoint, preStaticIdx);
+      return `${ex.Name || ''}|${Boolean(ex.IsLeft)}|${ePos?.PK || ''}|${h?.PK || ''}|${d?.PK || ''}`;
+    };
+
+    const existingEntryNavs = [];
+    const existingExitNavs = [];
+    for (let i = 0; i < workingPkEntries.length; i++) {
+      const item = workingPkEntries[i];
+      if (!item || !item[1]) continue;
+      const [pk, obj] = item;
+      if (obj.$type === 'ContextCross.Models.RunwayEntryNavigationPoint') {
+        existingEntryNavs.push({
+          idx: i,
+          pk,
+          obj,
+          rwObj: resolveGraphNode(obj.Runway, preStaticIdx),
+          enObj: resolveGraphNode(obj.Entry, preStaticIdx),
+          sig: entrySig(resolveGraphNode(obj.Entry, preStaticIdx)),
+          used: false,
+        });
+      } else if (obj.$type === 'ContextCross.Models.RunwayExitNavigationPoint') {
+        existingExitNavs.push({
+          idx: i,
+          pk,
+          obj,
+          rwObj: resolveGraphNode(obj.Runway, preStaticIdx),
+          exObj: resolveGraphNode(obj.Exit, preStaticIdx),
+          sig: exitSig(resolveGraphNode(obj.Exit, preStaticIdx)),
+          used: false,
+        });
+      }
+    }
+
+    const newRunwayNavEntries = [];
+    for (const item of workingPkEntries) {
+      if (!item || !item[1] || pkPrefix(item[0]) !== 'runway') continue;
+      const rwObj = item[1];
+
+      for (const rawEn of unwrapTypedArray(rwObj.Entries, preStaticIdx) || []) {
+        const enObj = resolveGraphNode(rawEn, preStaticIdx);
+        if (!enObj) continue;
+        let hit = existingEntryNavs.find((n) => !n.used && n.rwObj === rwObj && n.enObj === enObj);
+        if (!hit) {
+          const sig = entrySig(enObj);
+          hit = existingEntryNavs.find((n) => !n.used && n.rwObj === rwObj && n.sig === sig);
+        }
+        if (hit) {
+          hit.used = true;
+          hit.obj.Runway = rwObj;
+          hit.obj.Entry = enObj;
+        } else {
+          const pk = allocNavPk('entry');
+          newRunwayNavEntries.push([pk, {
+            $type: 'ContextCross.Models.RunwayEntryNavigationPoint',
+            Entry: enObj,
+            PK: pk,
+            Runway: rwObj,
+          }]);
+        }
+      }
+
+      for (const rawEx of unwrapTypedArray(rwObj.Exits, preStaticIdx) || []) {
+        const exObj = resolveGraphNode(rawEx, preStaticIdx);
+        if (!exObj) continue;
+        let hit = existingExitNavs.find((n) => !n.used && n.rwObj === rwObj && n.exObj === exObj);
+        if (!hit) {
+          const sig = exitSig(exObj);
+          hit = existingExitNavs.find((n) => !n.used && n.rwObj === rwObj && n.sig === sig);
+        }
+        if (hit) {
+          hit.used = true;
+          hit.obj.Runway = rwObj;
+          hit.obj.Exit = exObj;
+        } else {
+          const pk = allocNavPk('exit');
+          newRunwayNavEntries.push([pk, {
+            $type: 'ContextCross.Models.RunwayExitNavigationPoint',
+            Exit: exObj,
+            PK: pk,
+            Runway: rwObj,
+          }]);
+        }
+      }
+    }
+
+    const unusedIdxs = [];
+    for (const n of existingEntryNavs) {
+      if (!n.used) unusedIdxs.push(n.idx);
+    }
+    for (const n of existingExitNavs) {
+      if (!n.used) unusedIdxs.push(n.idx);
+    }
+    unusedIdxs.sort((a, b) => b - a);
+    for (const rmIdx of unusedIdxs) {
+      workingPkEntries.splice(rmIdx, 1);
+    }
+    for (const entry of newRunwayNavEntries) {
+      workingPkEntries.push(entry);
     }
   }
 

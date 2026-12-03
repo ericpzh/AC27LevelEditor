@@ -14,7 +14,8 @@ export const TICKS_PER_DAY_NUM = 864000000000;
 //     flags.liveryModHintDismissed from the post-save mod-enable prompt).
 // 32: GATCARC4 storage version 3 support (rebuild stale pre-v3 airport caches).
 // 33: v3 audio metadata (voice_catalog / radio_clip_durations / radio_channel_config) + audioSourceSignature.
-export const CACHE_VERSION = 33;
+// 34: multi-schema GATCARC4 v3 registry (ecf78707 / cdbc147d / ca34c2ab / 2bd31dff; rebuild stale airport caches).
+export const CACHE_VERSION = 34;
 
 // ─── Game timing / scenario ────────────────────────────────
 // Flights are allowed up to SCENARIO_END_GRACE_MIN past scenario end.

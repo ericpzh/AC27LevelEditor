@@ -18,6 +18,7 @@ const {
   encodeWindSpeedFromKnots,
   MPS_TO_KT,
 } = require('./q32');
+const { getSchemaForHash } = require('./schema_registry');
 
 function normalizeClockTime(t) {
   if (typeof t !== 'string' || !t.trim()) return '00:00:00';
@@ -38,12 +39,13 @@ function extractFrameArray(input) {
   return null;
 }
 
-function applyConfigEdits(md, configPatch) {
+function applyConfigEdits(md, configPatch, schema = null) {
   if (!configPatch || typeof configPatch !== 'object') return false;
   if (!md.Config || typeof md.Config !== 'object') {
     md.Config = {};
   }
   const cfg = md.Config;
+  const hasCfgMember = (key) => !schema || schema.hasMember('ContextCross.Saves.LevelConfig', key);
   let changed = false;
 
   const stringFields = [
@@ -63,6 +65,7 @@ function applyConfigEdits(md, configPatch) {
     'visualGeoDataFile',
   ];
   for (const key of stringFields) {
+    if (!hasCfgMember(key)) continue;
     if (configPatch[key] !== undefined && configPatch[key] !== cfg[key]) {
       cfg[key] = configPatch[key] === null ? null : String(configPatch[key]);
       changed = true;
@@ -70,19 +73,20 @@ function applyConfigEdits(md, configPatch) {
   }
 
   for (const boolKey of ['isSurfaceRadarTrafficHidden', 'usePercentOffset']) {
+    if (!hasCfgMember(boolKey)) continue;
     if (typeof configPatch[boolKey] === 'boolean' && configPatch[boolKey] !== cfg[boolKey]) {
       cfg[boolKey] = configPatch[boolKey];
       changed = true;
     }
   }
 
-  if (Number.isInteger(configPatch.tutorialScenario) && configPatch.tutorialScenario !== cfg.tutorialScenario) {
+  if (hasCfgMember('tutorialScenario') && Number.isInteger(configPatch.tutorialScenario) && configPatch.tutorialScenario !== cfg.tutorialScenario) {
     cfg.tutorialScenario = configPatch.tutorialScenario;
     changed = true;
   }
 
   // Displacement2 `offset` in meters
-  if (configPatch.offset && typeof configPatch.offset === 'object') {
+  if (hasCfgMember('offset') && configPatch.offset && typeof configPatch.offset === 'object') {
     const curX = Array.isArray(cfg.offset) ? decodeQ32(cfg.offset[0], 'Config.offset[0]') : 0;
     const curY = Array.isArray(cfg.offset) ? decodeQ32(cfg.offset[1], 'Config.offset[1]') : 0;
     const nextX = Array.isArray(configPatch.offset) ? Number(configPatch.offset[0]) : Number(configPatch.offset.x ?? curX);
@@ -98,7 +102,7 @@ function applyConfigEdits(md, configPatch) {
     }
   }
 
-  if (typeof configPatch.offsetDistance === 'number' && Number.isFinite(configPatch.offsetDistance)) {
+  if (hasCfgMember('offsetDistance') && typeof configPatch.offsetDistance === 'number' && Number.isFinite(configPatch.offsetDistance)) {
     const cur = cfg.offsetDistance != null ? decodeQ32(cfg.offsetDistance, 'Config.offsetDistance') : NaN;
     if (!Number.isFinite(cur) || Math.abs(cur - configPatch.offsetDistance) > 1e-9) {
       cfg.offsetDistance = encodeQ32(configPatch.offsetDistance, 'Config.offsetDistance');
@@ -109,7 +113,7 @@ function applyConfigEdits(md, configPatch) {
   const nextOffsetRatio = typeof configPatch.offsetRatio === 'number'
     ? configPatch.offsetRatio
     : (typeof configPatch.offsetPercent === 'number' ? configPatch.offsetPercent / 100 : undefined);
-  if (typeof nextOffsetRatio === 'number' && Number.isFinite(nextOffsetRatio)) {
+  if (hasCfgMember('offsetRatio') && typeof nextOffsetRatio === 'number' && Number.isFinite(nextOffsetRatio)) {
     const cur = cfg.offsetRatio != null ? decodeQ32(cfg.offsetRatio, 'Config.offsetRatio') : NaN;
     if (!Number.isFinite(cur) || Math.abs(cur - nextOffsetRatio) > 1e-9) {
       cfg.offsetRatio = encodeQ32(nextOffsetRatio, 'Config.offsetRatio');
@@ -117,7 +121,7 @@ function applyConfigEdits(md, configPatch) {
     }
   }
 
-  if (typeof configPatch.scaleFactor === 'number' && Number.isFinite(configPatch.scaleFactor)) {
+  if (hasCfgMember('scaleFactor') && typeof configPatch.scaleFactor === 'number' && Number.isFinite(configPatch.scaleFactor)) {
     const cur = cfg.scaleFactor != null ? decodeQ32(cfg.scaleFactor, 'Config.scaleFactor') : NaN;
     if (!Number.isFinite(cur) || Math.abs(cur - configPatch.scaleFactor) > 1e-11) {
       cfg.scaleFactor = encodeQ32(configPatch.scaleFactor, 'Config.scaleFactor');
@@ -128,7 +132,7 @@ function applyConfigEdits(md, configPatch) {
   const nextLatDeg = typeof configPatch.referenceLatitude === 'number'
     ? configPatch.referenceLatitude
     : (typeof configPatch.refPoint?.lat === 'number' ? configPatch.refPoint.lat : undefined);
-  if (typeof nextLatDeg === 'number' && Number.isFinite(nextLatDeg)) {
+  if (hasCfgMember('referenceLatitude') && typeof nextLatDeg === 'number' && Number.isFinite(nextLatDeg)) {
     const curDeg = cfg.referenceLatitude != null ? decodeRadiansQ32ToDeg(cfg.referenceLatitude) : NaN;
     if (!Number.isFinite(curDeg) || Math.abs(curDeg - nextLatDeg) > 1e-9) {
       cfg.referenceLatitude = encodeDegToRadiansQ32(nextLatDeg);
@@ -139,7 +143,7 @@ function applyConfigEdits(md, configPatch) {
   const nextLonDeg = typeof configPatch.referenceLongitude === 'number'
     ? configPatch.referenceLongitude
     : (typeof configPatch.refPoint?.lon === 'number' ? configPatch.refPoint.lon : undefined);
-  if (typeof nextLonDeg === 'number' && Number.isFinite(nextLonDeg)) {
+  if (hasCfgMember('referenceLongitude') && typeof nextLonDeg === 'number' && Number.isFinite(nextLonDeg)) {
     const curDeg = cfg.referenceLongitude != null ? decodeRadiansQ32ToDeg(cfg.referenceLongitude) : NaN;
     if (!Number.isFinite(curDeg) || Math.abs(curDeg - nextLonDeg) > 1e-9) {
       cfg.referenceLongitude = encodeDegToRadiansQ32(nextLonDeg);
@@ -335,10 +339,11 @@ function applyMetaEdits(container, editIntent = {}) {
     throw new Error('applyMetaEdits: container.metaData is missing');
   }
   const md = container.metaData;
+  const schema = container.header?.schemaHash ? getSchemaForHash(container.header.schemaHash) : null;
   let dirty = false;
 
   if (editIntent.config) {
-    if (applyConfigEdits(md, editIntent.config)) dirty = true;
+    if (applyConfigEdits(md, editIntent.config, schema)) dirty = true;
   }
   if (editIntent.weatherTimeline !== undefined && editIntent.weatherTimeline !== null) {
     if (applyWeatherTimelineEdits(md, editIntent.weatherTimeline)) dirty = true;

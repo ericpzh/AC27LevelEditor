@@ -20,7 +20,8 @@ const { GAME_ROOT, FIXTURES_GAME_ROOT_V3, levelPath, gameLevelExists, stageV3Aud
 const gamePaths = require('../../src/utils/gamePaths');
 const { openAcl, openAclFile, detectAclFormat } = require('../../src/acl/archive');
 const { StaleSourceError } = require('../../src/acl/v3/handler');
-const { TARGET_SCHEMA_HASH, getSchemaForHash } = require('../../src/acl/v3/schema_registry');
+const { TARGET_SCHEMA_HASH, LATEST_SCHEMA_HASH, SUPPORTED_SCHEMA_HASHES, getSchemaForHash } = require('../../src/acl/v3/schema_registry');
+const { validateV3PushbackPaths } = require('../../src/acl/v3/pushback_validation');
 const { validateV3Container } = require('../../src/acl/v3/validator');
 const { loadV3AirportAudio } = require('../../src/acl/v3/audio');
 const { validateV3CallsignAllocation } = require('../../src/acl/v3/callsign_validation');
@@ -525,7 +526,7 @@ describe.skipIf(!HAS_INSTALLED_V3_CORPUS)('GATCARC4 v3 — Installed 40-File Gam
 
         const handle = openAcl(origBytes, { filePath: fp, validateOnOpen: true });
         expect(handle.storageVersion).toBe(3);
-        expect(handle.header.schemaHash).toBe(TARGET_SCHEMA_HASH);
+        expect(SUPPORTED_SCHEMA_HASHES).toContain(handle.header.schemaHash);
 
         // Read projections
         const flightsRes = handle.readFlights(fp);
@@ -578,12 +579,12 @@ describe.skipIf(!HAS_INSTALLED_V3_CORPUS)('GATCARC4 v3 — Installed 40-File Gam
   });
 
   it('edits flights (add arrival & departure, rename registration, delete, and zero flights) with checkpoint reconciliation across airports', () => {
-    // Test on checkpointed ZSJN_leisure_1.acl and KDCA_leisure_1.acl, plus 0-frame KJFK_leisure_1.acl & ZGSZ_leisure_1.acl
+    // Test across all 4 shipped airports (covering both legacy ca34c2ab and typed ecf78707 schemas)
     const targets = [
-      { icao: 'ZSJN', file: 'ZSJN_leisure_1.acl', expectFrames: 1 },
-      { icao: 'KDCA', file: 'KDCA_leisure_1.acl', expectFrames: 1 },
-      { icao: 'KJFK', file: 'KJFK_leisure_1.acl', expectFrames: 0 },
-      { icao: 'ZGSZ', file: 'ZGSZ_leisure_1.acl', expectFrames: 0 },
+      { icao: 'ZSJN', file: 'ZSJN_leisure_1.acl' },
+      { icao: 'KDCA', file: 'KDCA_leisure_1.acl' },
+      { icao: 'KJFK', file: 'KJFK_leisure_1.acl' },
+      { icao: 'ZGSZ', file: 'ZGSZ_leisure_1.acl' },
     ];
 
     const resolveCleanInstalledLevel = (icao, file) => {
@@ -615,7 +616,7 @@ describe.skipIf(!HAS_INSTALLED_V3_CORPUS)('GATCARC4 v3 — Installed 40-File Gam
 
       const approachCache = buildApproachCache(gamePaths.levelsDir(GAME_ROOT, t.icao));
       const handle = openAclFile(dstPath);
-      expect(handle.container.frames.length).toBe(t.expectFrames);
+      const frameCount = handle.container.frames.length;
 
       const { flights } = handle.readFlights(dstPath);
       expect(flights.length).toBeGreaterThan(2);
@@ -676,7 +677,7 @@ describe.skipIf(!HAS_INSTALLED_V3_CORPUS)('GATCARC4 v3 — Installed 40-File Gam
       expect(afterFlights.some((f) => (f._Registration || f.Registration) === 'B-88V3')).toBe(true);
       expect(afterFlights.some((f) => (f._Registration || f.Registration) === deletedReg)).toBe(false);
 
-      if (t.expectFrames > 0) {
+      if (frameCount > 0) {
         const rtEntities = reloaded.container.frames[0].runtimeData.RuntimeEntities;
         expect(rtEntities[`flight-plan:${deletedReg}`]).toBeUndefined();
         expect(rtEntities[`aircraft:${deletedReg}`]).toBeUndefined();
@@ -874,5 +875,88 @@ describe.skipIf(!HAS_INSTALLED_V3_CORPUS)('GATCARC4 v3 — Installed 40-File Gam
     const hkReload = openAclFile(kdcaTmp);
     validateV3Container(hkReload.container);
     expect(hkReload.readSceneryGraph().graph.runways.length).toBe(gk.runways.length);
+  }, 45000);
+
+  it('supports config, scenery, and pushback validation end-to-end on ecf78707 typed-navigation-point levels', () => {
+    const tmpDir = makeTmpDir('ac27-v3-ecf-');
+    const kjfkTmp = path.join(tmpDir, 'KJFK_leisure_1.acl');
+    fs.copyFileSync(levelPath('KJFK', 'KJFK_leisure_1.acl'), kjfkTmp);
+
+    const h = openAclFile(kjfkTmp, { validateOnOpen: true });
+    expect(h.header.schemaHash).toBe(LATEST_SCHEMA_HASH);
+
+    const schema = getSchemaForHash(h.header.schemaHash);
+    expect(schema.usesTypedNavigationPoints()).toBe(true);
+
+    // 1. Pristine ecf78707 level passes pushback path validation
+    const pbRes = validateV3PushbackPaths(h.container.staticData, schema);
+    expect(pbRes.ok).toBe(true);
+    expect(pbRes.checkedStandCount).toBeGreaterThan(50);
+
+    // 2. Round-trip full readConfig() object through applyEdits({ config }) without leaking removed legacy LevelConfig keys
+    const fullCfg = h.readConfig();
+    h.applyEdits({ config: { ...fullCfg, endTime: '08:15:00' } });
+    expect(h.container.metaData.Config.taxiNavigationDataFile).toBeUndefined();
+    expect(h.container.metaData.Config.offsetDistance).toBeUndefined();
+    validateV3Container(h.container);
+
+    // 3. Scenery edit: add stand + pushback node, delete a stand, delete a runway -> verify typed nav points & pushback validation
+    const { graph, meta } = h.readSceneryGraph();
+    const anchorIdx = 5;
+    const nA = graph.nodes.length;
+    graph.nodes.push({ x: graph.nodes[anchorIdx].x + 0.4, z: graph.nodes[anchorIdx].z + 0.4 });
+    meta.nodeOrigPk.push(null);
+    const nB = graph.nodes.length;
+    graph.nodes.push({ x: graph.nodes[anchorIdx].x + 0.8, z: graph.nodes[anchorIdx].z + 0.4 });
+    meta.nodeOrigPk.push(null);
+    const nTail = graph.nodes.length;
+    graph.nodes.push({ x: graph.nodes[anchorIdx].x + 0.8, z: graph.nodes[anchorIdx].z + 0.6 });
+    meta.nodeOrigPk.push(null);
+    const nNose = graph.nodes.length;
+    graph.nodes.push({ x: graph.nodes[anchorIdx].x + 0.8, z: graph.nodes[anchorIdx].z + 0.9 });
+    meta.nodeOrigPk.push(null);
+
+    graph.segments.push({
+      aIdx: anchorIdx,
+      bIdx: nNose,
+      nodeIdxs: [anchorIdx, nA, nB, nTail, nNose],
+      name: 'TWY_ECF',
+      flags: 1,
+      directed: false,
+    });
+    meta.segOrigPk.push(null);
+
+    graph.stands.push({
+      identifier: 'ECF99',
+      name: 'ECF99',
+      tailIdx: nTail,
+      noseIdx: nNose,
+      parkingType: 1,
+      egressType: 0,
+      pushbackIdxs: [nB],
+    });
+    meta.standOrigPk.push(null);
+
+    // Delete last runway
+    const droppedRw = graph.runways.pop();
+    meta.runwayOrigPk.pop();
+    const droppedOrigInfo = meta.runwayOrigInfo.pop();
+    if (droppedOrigInfo && Array.isArray(droppedOrigInfo.pks)) {
+      meta.deletedPks = [...(meta.deletedPks || []), ...droppedOrigInfo.pks.filter(Boolean)];
+    }
+
+    h.applyEdits({ sceneryGraph: graph, sceneryMeta: meta, filePath: kjfkTmp });
+    const droppedEnds = new Set(droppedRw.names || []);
+    const keptFlights = h.readFlights(kjfkTmp).flights.filter((f) => !droppedEnds.has(f.Runway));
+    h.applyEdits({ flights: keptFlights, filePath: kjfkTmp });
+    h.saveToFile(kjfkTmp, { validateCallsignAllocation: false });
+
+    const reloaded = openAclFile(kjfkTmp, { validateOnOpen: true });
+    const pkDict = reloaded.container.staticData.PKStaticEntities;
+    expect(pkDict['taxi-navigation:stand:ECF99']?.$type).toBe('ContextCross.Models.StandNavigationPoint');
+    const pbNavKey = Object.keys(pkDict).find((k) => k.startsWith('taxi-navigation:pushback:ECF99:'));
+    expect(pbNavKey).toBeTruthy();
+    expect(pkDict[pbNavKey]?.$type).toBe('ContextCross.Models.PushbackNavigationPoint');
+    expect(reloaded.readConfig().endTime).toBe('08:15:00');
   }, 45000);
 });
