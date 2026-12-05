@@ -16,11 +16,14 @@ describe('livery constants', () => {
     expect(OWN_PACK_NAME).toBe('AC27 Custom Liveries');
   });
 
-  it('short-code table has all 21 built-in aircraft rows', () => {
-    expect(Object.keys(SHORT_CODE_TO_PLANE_ID)).toHaveLength(21);
+  it('short-code table has all 24 built-in aircraft rows', () => {
+    expect(Object.keys(SHORT_CODE_TO_PLANE_ID)).toHaveLength(24);
     expect(SHORT_CODE_TO_PLANE_ID.A20N).toBe('AIRBUS A-320neo');
     expect(SHORT_CODE_TO_PLANE_ID.B38M).toBe('BOEING 737 MAX 8');
     expect(SHORT_CODE_TO_PLANE_ID.C919).toBe('COMAC C-919');
+    expect(SHORT_CODE_TO_PLANE_ID.A332).toBe('AIRBUS A-330-200');
+    expect(SHORT_CODE_TO_PLANE_ID.A332P2F).toBe('AIRBUS A-330-200P2F');
+    expect(SHORT_CODE_TO_PLANE_ID.B77L).toBe('BOEING 777-200LRF');
     expect(SHORT_CODE_TO_PLANE_ID.B738BCF).toBe('BOEING 737-800BCF');
     expect(PLANE_ID_TO_SHORT_CODE['BOEING 737-800BCF']).toBe('B738BCF');
     expect(SHORT_CODE_TO_PLANE_ID.CRJ7).toBe('BOMBARDIER CRJ700');

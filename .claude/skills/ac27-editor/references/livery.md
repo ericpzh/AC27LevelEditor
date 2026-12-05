@@ -143,13 +143,14 @@ painter page).
   it). Both are skipped by the share ZIP, the `createLivery` image cleanup and
   the Workshop content packer; neither is counted as a texture.
 
-## Short-code table (hardcoded, 20 rows — no scan, no cache)
+## Short-code table (hardcoded, 24 rows — no scan, no cache)
 
 `SHORT_CODE_TO_PLANE_ID` (+ reverse `PLANE_ID_TO_SHORT_CODE`): `A19N→AIRBUS A-319neo`, `A20N→AIRBUS A-320neo`,
 `A21N→AIRBUS A-321neo`, `A319→AIRBUS A-319ceo`, `A320→AIRBUS A-320ceo`,
-`A333→AIRBUS A-330-300`, `A359→AIRBUS A-350-900`, `A388→AIRBUS A-380-800`,
+`A332→AIRBUS A-330-200`, `A332P2F→AIRBUS A-330-200P2F`, `A333→AIRBUS A-330-300`,
+`A359→AIRBUS A-350-900`, `A388→AIRBUS A-380-800`,
 `B38M→BOEING 737 MAX 8`, `B738→BOEING 737-800`, `B748→BOEING 747-8I`,
-`B77W→BOEING 777-300ER`, `B789→BOEING 787-9`, `CRJ7→BOMBARDIER CRJ700`,
+`B77L→BOEING 777-200LRF`, `B77W→BOEING 777-300ER`, `B789→BOEING 787-9`, `CRJ7→BOMBARDIER CRJ700`,
 `CRJ9→BOMBARDIER CRJ900`, `C750→CESSNA CITATION X`, `C919→COMAC C-919`,
 `E170→EMBRAER E-JET 170`, `E190→EMBRAER E-JET 190`, `GLF6→GULFSTREAM 650`.
 The short code is **only a display/default-name convenience derived from
@@ -1242,7 +1243,7 @@ no bin/texture re-read) and only re-renders a card whose `imgMtime` changed
 Aircraft groups with no model are **hidden from the list** (`MyLiveriesTab`
 filters them: the extracted pack is ground truth once loaded, `has3DModel`
 before — so the Cessna Citation X never shows a forever-loading card — while
-`''` unknown-aircraft error rows stay visible). The pack covers 20 types; `PLANES` in the script holds
+`''` unknown-aircraft error rows stay visible). The pack covers 23 types; `PLANES` in the script holds
 the per-type part→mesh/submesh map and its `_static` (engine/fan) lists.
 
 ## IPC (`electron/livery.js` ← `electron/main.js` handlers ← `electron/preload.js`)

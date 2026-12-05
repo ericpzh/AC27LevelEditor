@@ -82,6 +82,42 @@ PLANES = {
         "parts": [{"name": "Body", "meshes": [("A321_A01_Body", [0, 1])]}],
         "static": [("A321_A01_Body", [2])],
     },
+    # The A330-200 (pax) and A330-200P2F (cargo) reuse the A330-300 airframe
+    # prefab in-game, so they share its mesh/material mapping.
+    "AIRBUS A-330-200": {
+        "parts": [{
+            "name": "Body",
+            "meshes": [
+                ("A333_A01_Body", "all"),
+                ("Engine_L", "all"), ("Engine_R", "all"),
+                ("Thrust_Reverser_1_L", "all"), ("Thrust_Reverser_1_R", "all"),
+                ("Thrust_Reverser_2_L", "all"), ("Thrust_Reverser_2_R", "all"),
+                ("Thrust_Reverser_3_L", "all"), ("Thrust_Reverser_3_R", "all"),
+                ("Thrust_Reverser_4_L", "all"), ("Thrust_Reverser_4_R", "all"),
+            ],
+        }],
+        "static": [
+            ("Engine_L.001", "all"),
+            ("Engine_R.001", "all"),
+        ],
+    },
+    "AIRBUS A-330-200P2F": {
+        "parts": [{
+            "name": "Body",
+            "meshes": [
+                ("A333_A01_Body", "all"),
+                ("Engine_L", "all"), ("Engine_R", "all"),
+                ("Thrust_Reverser_1_L", "all"), ("Thrust_Reverser_1_R", "all"),
+                ("Thrust_Reverser_2_L", "all"), ("Thrust_Reverser_2_R", "all"),
+                ("Thrust_Reverser_3_L", "all"), ("Thrust_Reverser_3_R", "all"),
+                ("Thrust_Reverser_4_L", "all"), ("Thrust_Reverser_4_R", "all"),
+            ],
+        }],
+        "static": [
+            ("Engine_L.001", "all"),
+            ("Engine_R.001", "all"),
+        ],
+    },
     "AIRBUS A-330-300": {
         # Nacelles + reverser doors share the `A333Body` livery material (Body
         # panel); the fan/core uses `A333fan` → flat-grey `static`. The
@@ -144,6 +180,12 @@ PLANES = {
             ("B748_A01_Fan_High", "all"),
             ("B748_A01_Fan_Low", "all"),
         ],
+    },
+    # The 777-200LRF nests the 777-300ER airframe prefab, so it uses the same
+    # body/static meshes.
+    "BOEING 777-200LRF": {
+        "parts": [{"name": "Body", "meshes": [("777-300ER_a", "all")]}],
+        "static": [("777-300ER_b", "all")],
     },
     "BOEING 777-300ER": {
         "parts": [{"name": "Body", "meshes": [("777-300ER_a", "all")]}],

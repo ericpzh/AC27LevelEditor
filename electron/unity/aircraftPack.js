@@ -22,7 +22,7 @@ const { parseUnityVersion, readMeshData, buildPart } = require('./mesh');
 // Cache key for the produced pack. Bump when the mapping/geometry changes so
 // electron/aircraftModels.js rejects an old cached pack and rebuilds. The
 // manifest/bin LAYOUT is unchanged; consumers ignore this value.
-const PACK_VERSION = 8;
+const PACK_VERSION = 9;
 
 // Per-plane yaw correction (degrees, about +Y) baked at extraction. These
 // prefabs ship a 90°-rotated root transform vs the rest of the fleet, so
@@ -50,6 +50,40 @@ const PLANES = {
   // rotation flings them out of the nacelle, so they are excluded; the
   // `Thrust_Reverser_*` rig bones sit in the stowed pose (doors flush in the
   // nacelle), so they ARE included to close the nacelle surface.
+  // The A330-200 (pax) and A330-200P2F (cargo) reuse the A330-300 airframe
+  // prefab in-game, so they share its mesh/material mapping.
+  'AIRBUS A-330-200': {
+    parts: [{
+      name: 'Body',
+      meshes: [
+        ['A333_A01_Body', 'all'],
+        ['Engine_L', 'all'], ['Engine_R', 'all'],
+        ['Thrust_Reverser_1_L', 'all'], ['Thrust_Reverser_1_R', 'all'],
+        ['Thrust_Reverser_2_L', 'all'], ['Thrust_Reverser_2_R', 'all'],
+        ['Thrust_Reverser_3_L', 'all'], ['Thrust_Reverser_3_R', 'all'],
+        ['Thrust_Reverser_4_L', 'all'], ['Thrust_Reverser_4_R', 'all'],
+      ],
+    }],
+    static: [
+      ['Engine_L.001', 'all'], ['Engine_R.001', 'all'],
+    ],
+  },
+  'AIRBUS A-330-200P2F': {
+    parts: [{
+      name: 'Body',
+      meshes: [
+        ['A333_A01_Body', 'all'],
+        ['Engine_L', 'all'], ['Engine_R', 'all'],
+        ['Thrust_Reverser_1_L', 'all'], ['Thrust_Reverser_1_R', 'all'],
+        ['Thrust_Reverser_2_L', 'all'], ['Thrust_Reverser_2_R', 'all'],
+        ['Thrust_Reverser_3_L', 'all'], ['Thrust_Reverser_3_R', 'all'],
+        ['Thrust_Reverser_4_L', 'all'], ['Thrust_Reverser_4_R', 'all'],
+      ],
+    }],
+    static: [
+      ['Engine_L.001', 'all'], ['Engine_R.001', 'all'],
+    ],
+  },
   'AIRBUS A-330-300': {
     parts: [{
       name: 'Body',
@@ -97,6 +131,9 @@ const PLANES = {
     parts: [{ name: 'Body', meshes: [['B748_A01_Body', [0, 1]]] }],
     static: [['B748_A01_Body', [2]], ['B748_A01_Fan_High', 'all'], ['B748_A01_Fan_Low', 'all']],
   },
+  // The 777-200LRF nests the 777-300ER airframe prefab, so it uses the same
+  // body/static meshes.
+  'BOEING 777-200LRF': { parts: [{ name: 'Body', meshes: [['777-300ER_a', 'all']] }], static: [['777-300ER_b', 'all']] },
   'BOEING 777-300ER': { parts: [{ name: 'Body', meshes: [['777-300ER_a', 'all']] }], static: [['777-300ER_b', 'all']] },
   'BOEING 787-9': { parts: [{ name: 'Body', meshes: [['B789_a', 'all']] }], static: [['B789_b', 'all']] },
   'BOMBARDIER CRJ700': { parts: [{ name: 'Body', meshes: [['CRJ700_a', 'all']] }], static: [['CRJ700_b', 'all']] },

@@ -176,7 +176,7 @@ describe('aircraftPack transform math', () => {
   });
 
   it('covers every aircraft the painter offers a 3D model for', () => {
-    expect(Object.keys(pack.PLANES).length).toBe(20);
+    expect(Object.keys(pack.PLANES).length).toBe(23);
     for (const [id, cfg] of Object.entries(pack.PLANES)) {
       expect(cfg.parts.length, id).toBeGreaterThan(0);
       for (const p of cfg.parts) expect(typeof p.name).toBe('string');
@@ -186,6 +186,16 @@ describe('aircraftPack transform math', () => {
   it('includes the Boeing 737-800BCF using the 737-800 mesh', () => {
     expect(pack.PLANES['BOEING 737-800BCF']).toBeTruthy();
     expect(pack.PLANES['BOEING 737-800BCF']).toEqual(pack.PLANES['BOEING 737-800']);
+  });
+
+  it('includes the A330-200 and A330-200P2F using the A330-300 mesh', () => {
+    expect(pack.PLANES['AIRBUS A-330-200']).toEqual(pack.PLANES['AIRBUS A-330-300']);
+    expect(pack.PLANES['AIRBUS A-330-200P2F']).toEqual(pack.PLANES['AIRBUS A-330-300']);
+  });
+
+  it('includes the Boeing 777-200LRF using the 777-300ER mesh', () => {
+    expect(pack.PLANES['BOEING 777-200LRF']).toBeTruthy();
+    expect(pack.PLANES['BOEING 777-200LRF']).toEqual(pack.PLANES['BOEING 777-300ER']);
   });
 
   it('maps the A330 engine nacelles onto the Body panel and fans to static', () => {
