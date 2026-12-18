@@ -22,6 +22,7 @@ import { FIXTURES_GAME_ROOT_V3, v3LevelPath, v3GameLevelExists, isV3Acl, stageV3
 const require = createRequire(import.meta.url);
 const parser = require('../../src/acl/parser');
 const { openAclFile, detectAclFormat } = require('../../src/acl/archive');
+const { encodeV3Container } = require('../../src/acl/v3/framing');
 const { buildApproachCache } = require('../../src/acl/approach');
 const { getSchemaForHash } = require('../../src/acl/v3/schema_registry');
 const { validateV3Container } = require('../../src/acl/v3/validator');
@@ -231,6 +232,91 @@ describeWithLevel(`v3 frame reconciliation — ${ICAO}/${LEVEL}`, () => {
     expect(dictGet(reDict, `aircraft:${newReg}`)).toBeTruthy();
     expect(dictGet(reDict, `aircraft-animator:aircraft:${newReg}`)).toBeTruthy();
 
+    expect(runChecks(analyzeAclFile(dest)).issues).toEqual([]);
+  });
+
+  it('unconditionally re-synthesizes all aircraft and purges stale aircraft EventQueue entries even when schedules are unchanged', () => {
+    const { dest, levelDir } = tmpV3LevelCopy();
+    const approachCache = buildApproachCache(levelDir);
+
+    // Inject a mid-landing aircraft state + stale FrequencyUpdated (Tower -> Ground) event
+    // into singleton:game-event-schedule.EventQueue (reproducing ZGSZ_leisure_1 SelectedRunwayExit crash),
+    // alongside a non-aircraft system event that must be preserved.
+    const opened = openAclFile(dest, { validateOnOpen: true });
+    const schema = getSchemaForHash(opened.header.schemaHash);
+    const frame0 = opened.container.frames[0];
+    const rtIdxPre = indexDocumentGraph(frame0.runtimeData, schema.roots.runtime, schema);
+    const reDictPre = resolveGraphNode(frame0.runtimeData.RuntimeEntities, rtIdxPre);
+
+    let targetReg = null;
+    for (const [k, rawV] of dictEntries(reDictPre)) {
+      if (!k.startsWith('aircraft:')) continue;
+      const ac = resolveGraphNode(rawV, rtIdxPre);
+      const dir = ac?._flightDirection ? unwrapReactive(ac._flightDirection, rtIdxPre) : null;
+      if (dir === 1) {
+        targetReg = k.slice('aircraft:'.length);
+        ac.SelectedRunwayExitIndex = 5;
+        if (ac._state && typeof ac._state === 'object') ac._state.value = 14;
+        break;
+      }
+    }
+    expect(targetReg).toBeTruthy();
+
+    const evSchedPre = resolveGraphNode(dictGet(reDictPre, 'singleton:game-event-schedule'), rtIdxPre);
+    expect(evSchedPre).toBeTruthy();
+    if (!Array.isArray(evSchedPre.EventQueue)) evSchedPre.EventQueue = [];
+    evSchedPre.EventQueue.push(
+      {
+        $type: 'ContextCross.Events.FrequencyUpdated',
+        CancellationToken: 0,
+        EventId: 99,
+        EventType: 1,
+        GameTick: 12085,
+        ScheduledDelay: 8589934592,
+        ScheduledTick: 12125,
+        Source: '',
+        SourceChannel: 3,
+        SourceType: 0,
+        Target: `aircraft:${targetReg}`,
+        TargetChannel: 2,
+      },
+      {
+        $type: 'ClearedToLand',
+        CancellationToken: 0,
+        EventId: 100,
+        EventType: 0,
+        GameTick: 12085,
+        ScheduledDelay: 0,
+        ScheduledTick: 12200,
+        Source: '',
+        SourceType: 0,
+        Target: '',
+      },
+    );
+    frame0.dirtyRuntimeData = true;
+    fs.writeFileSync(dest, encodeV3Container(opened.container, { forceReencode: true }));
+
+    // Save with the EXACT unchanged flight schedule
+    const loaded = parser.loadFlights(dest);
+    parser.generateFullAcl(dest, loaded.flights, undefined, undefined, undefined, undefined, approachCache, undefined, undefined);
+
+    const saved = openAclFile(dest, { validateOnOpen: true });
+    const rtIdxPost = indexDocumentGraph(saved.container.frames[0].runtimeData, schema.roots.runtime, schema);
+    const reDictPost = resolveGraphNode(saved.container.frames[0].runtimeData.RuntimeEntities, rtIdxPost);
+
+    // Target arrival must be freshly re-synthesized (no preserved state=14 or SelectedRunwayExitIndex=5)
+    const acPost = resolveGraphNode(dictGet(reDictPost, `aircraft:${targetReg}`), rtIdxPost);
+    expect(acPost).toBeTruthy();
+    expect(acPost.SelectedRunwayExitIndex).toBe(-1);
+    expect(unwrapReactive(acPost._state, rtIdxPost)).not.toBe(14);
+
+    // Aircraft-bound FrequencyUpdated event must be purged; non-aircraft event preserved
+    const evSchedPost = resolveGraphNode(dictGet(reDictPost, 'singleton:game-event-schedule'), rtIdxPost);
+    const remainingEvs = (evSchedPost?.EventQueue || []).map((e) => resolveGraphNode(e, rtIdxPost));
+    expect(remainingEvs.some((e) => e?.Target === `aircraft:${targetReg}`)).toBe(false);
+    expect(remainingEvs.some((e) => e?.EventId === 100)).toBe(true);
+
+    validateV3Container(saved.container);
     expect(runChecks(analyzeAclFile(dest)).issues).toEqual([]);
   });
 });

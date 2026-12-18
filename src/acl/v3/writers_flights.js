@@ -500,19 +500,6 @@ function buildStaticFlightPlanItem(fl, baseDate, prevItem) {
   };
 }
 
-function scheduleSpatialSignature(staticItem) {
-  if (!staticItem) return '';
-  if (staticItem.InitialDeparture) {
-    const d = staticItem.InitialDeparture;
-    return `D|${staticItem.AircraftType}|${d.Stand}|${d.Runway}|${d.OffBlockTime}|${d.TakeoffTime}`;
-  }
-  if (staticItem.InitialArrival) {
-    const a = staticItem.InitialArrival;
-    return `A|${staticItem.AircraftType}|${a.Stand}|${a.Runway}|${a.STAR}|${a.LandingTime}|${a.InBlockTime}`;
-  }
-  return '';
-}
-
 function buildStandMetersMap(staticData, sIdx) {
   const map = new Map(); // standIdent -> { noseM: [x,y,z], tailM: [x,y,z] }
   const pkDict = resolveGraphNode(staticData?.PKStaticEntities, sIdx);
@@ -905,14 +892,11 @@ function synthesizeArrivalAircraft({
   return { acObj, animObj };
 }
 
-function scrubRuntimeDependentsForFlightEdits(reDict, frame, rtIdx, validRegs, validCallsigns, renamedRegs) {
-  const validAircraftPks = new Set([...validRegs].map((r) => `aircraft:${r}`));
-  const remapAircraftPk = (pk) => {
-    if (typeof pk !== 'string' || !pk.startsWith('aircraft:')) return pk;
-    const oldReg = pk.slice('aircraft:'.length);
-    const mapped = renamedRegs.get(oldReg);
-    return mapped ? `aircraft:${mapped}` : pk;
-  };
+function scrubRuntimeDependentsForFlightEdits(reDict, frame, rtIdx) {
+  // Because EVERY aircraft is unconditionally re-synthesized from the flight schedule on save,
+  // no pre-edit aircraft-bound runtime events, scoring records, runway rolls, idle records, or
+  // radio messages remain valid. Non-aircraft system events (e.g. runway changes, weather, wind)
+  // are preserved.
 
   // 1. EventQueue inside `singleton:game-event-schedule`
   const evSched = resolveGraphNode(dictGet(reDict, 'singleton:game-event-schedule'), rtIdx);
@@ -922,16 +906,11 @@ function scrubRuntimeDependentsForFlightEdits(reDict, frame, rtIdx, validRegs, v
       if (!ev || typeof ev !== 'object') return false;
       for (const field of ['Source', 'Target', 'AircraftPk']) {
         if (typeof ev[field] === 'string' && ev[field].startsWith('aircraft:')) {
-          ev[field] = remapAircraftPk(ev[field]);
-          if (!validAircraftPks.has(ev[field])) return false;
+          return false;
         }
       }
       if (ev.Aircraft && typeof ev.Aircraft === 'object') {
-        const targetAc = resolveGraphNode(ev.Aircraft, rtIdx);
-        const fp = targetAc ? resolveGraphNode(targetAc._flightPlan, rtIdx) : null;
-        const refStr = fp?.StaticItem?.$ref || '';
-        const m = refStr.match(/flight-plan:(.+)$/);
-        if (m && !validRegs.has(m[1])) return false;
+        return false;
       }
       return true;
     });
@@ -940,27 +919,6 @@ function scrubRuntimeDependentsForFlightEdits(reDict, frame, rtIdx, validRegs, v
   // 2. ScoringStateEntity inside `singleton:scoring-state`
   const scoring = resolveGraphNode(dictGet(reDict, 'singleton:scoring-state'), rtIdx);
   if (scoring && typeof scoring === 'object') {
-    const filterByCallsign = (arr) => {
-      if (!Array.isArray(arr) || arr.length === 0) return arr;
-      return arr.filter((rec) => {
-        const r = resolveGraphNode(rec, rtIdx);
-        if (!r) return false;
-        if (typeof r.CallSign === 'string' && r.CallSign && !validCallsigns.has(r.CallSign)) return false;
-        if (typeof r.LeadingAircraftPk === 'string' && r.LeadingAircraftPk.startsWith('aircraft:')) {
-          r.LeadingAircraftPk = remapAircraftPk(r.LeadingAircraftPk);
-          if (!validAircraftPks.has(r.LeadingAircraftPk)) return false;
-        }
-        if (typeof r.TrailingAircraftPk === 'string' && r.TrailingAircraftPk.startsWith('aircraft:')) {
-          r.TrailingAircraftPk = remapAircraftPk(r.TrailingAircraftPk);
-          if (!validAircraftPks.has(r.TrailingAircraftPk)) return false;
-        }
-        if (typeof r.AircraftPk === 'string' && r.AircraftPk.startsWith('aircraft:')) {
-          r.AircraftPk = remapAircraftPk(r.AircraftPk);
-          if (!validAircraftPks.has(r.AircraftPk)) return false;
-        }
-        return true;
-      });
-    };
     for (const listKey of [
       'CompletedLegs',
       'Conversations',
@@ -973,13 +931,12 @@ function scrubRuntimeDependentsForFlightEdits(reDict, frame, rtIdx, validRegs, v
       'Incursions',
     ]) {
       if (Array.isArray(scoring[listKey]) && scoring[listKey].length > 0) {
-        scoring[listKey] = filterByCallsign(scoring[listKey]);
+        scoring[listKey] = [];
       }
     }
     if (Array.isArray(scoring.PlayerRequestedDepartureContacts) && scoring.PlayerRequestedDepartureContacts.length > 0) {
       scoring.PlayerRequestedDepartureContacts = scoring.PlayerRequestedDepartureContacts
-        .map((s) => (typeof s === 'string' ? remapAircraftPk(s) : s))
-        .filter((s) => typeof s !== 'string' || !s.startsWith('aircraft:') || validAircraftPks.has(s));
+        .filter((s) => typeof s !== 'string' || !s.startsWith('aircraft:'));
     }
   }
 
@@ -989,11 +946,8 @@ function scrubRuntimeDependentsForFlightEdits(reDict, frame, rtIdx, validRegs, v
       const pr = resolveGraphNode(rawV, rtIdx);
       if (pr && pr._latestDepartureRoll) {
         const roll = resolveGraphNode(pr._latestDepartureRoll, rtIdx);
-        if (roll && typeof roll._aircraftPk === 'string') {
-          roll._aircraftPk = remapAircraftPk(roll._aircraftPk);
-          if (!validAircraftPks.has(roll._aircraftPk)) {
-            pr._latestDepartureRoll = null;
-          }
+        if (roll && typeof roll._aircraftPk === 'string' && roll._aircraftPk.startsWith('aircraft:')) {
+          pr._latestDepartureRoll = null;
         }
       }
     } else {
@@ -1003,16 +957,7 @@ function scrubRuntimeDependentsForFlightEdits(reDict, frame, rtIdx, validRegs, v
         if (recDict) {
           for (const [legKey] of dictEntries(recDict)) {
             if (legKey.startsWith('aircraft:')) {
-              const parts = legKey.split(':');
-              const acPk = parts.length >= 2 ? `aircraft:${parts[1]}` : legKey;
-              const mappedPk = remapAircraftPk(acPk);
-              if (!validAircraftPks.has(mappedPk)) {
-                dictDelete(recDict, legKey);
-              } else if (mappedPk !== acPk) {
-                const val = dictGet(recDict, legKey);
-                dictDelete(recDict, legKey);
-                dictSet(recDict, [mappedPk, ...parts.slice(2)].join(':'), val);
-              }
+              dictDelete(recDict, legKey);
             }
           }
         }
@@ -1027,8 +972,7 @@ function scrubRuntimeDependentsForFlightEdits(reDict, frame, rtIdx, validRegs, v
       if (!msg || !Array.isArray(msg.Arguments)) return true;
       for (const arg of msg.Arguments) {
         if (typeof arg === 'string' && arg.startsWith('aircraft:')) {
-          const mapped = remapAircraftPk(arg);
-          if (!validAircraftPks.has(mapped)) return false;
+          return false;
         }
       }
       return true;
@@ -1122,14 +1066,12 @@ function applyFlightEdits(container, editIntent, context = {}) {
     }
   }
 
-  const newStaticByReg = new Map();
   for (const fl of flights) {
     const reg = fl._Registration;
     const prevReg = renamedFromNewReg.get(reg) || reg;
     const prevItem = origStaticByReg.get(prevReg) || null;
     const item = buildStaticFlightPlanItem(fl, baseDate, prevItem);
     dictSet(siDict, `flight-plan:${reg}`, item);
-    newStaticByReg.set(reg, item);
   }
 
   container.staticData = normalizeDocumentGraph(
@@ -1149,7 +1091,6 @@ function applyFlightEdits(container, editIntent, context = {}) {
   const icao = String(container.header?.airportIcao || container.metaData?.Config?.prototypeName || '').toUpperCase();
   const depTaxiSec = DEPARTURE_TAXI_SECONDS[icao] ?? DEPARTURE_TAXI_SECONDS.default;
   const arrTaxiSec = ARRIVAL_TAXI_SECONDS[icao] ?? ARRIVAL_TAXI_SECONDS.default;
-  const validCallsigns = new Set(flights.map((f) => String(f.CallSign || '').trim()).filter(Boolean));
 
   // 3. Reconcile every checkpoint frame in `container.frames`
   for (let fi = 0; fi < (container.frames || []).length; fi++) {
@@ -1194,32 +1135,10 @@ function applyFlightEdits(container, editIntent, context = {}) {
     const sharedEmptyEventsArr = makeTypedArray('ContextCross.Events.AircraftEvent[]', []);
     const sharedEmptyCmdsArr = makeTypedArray('ContextCross.Enums.ECommand[]', []);
 
-    // Collect existing runtime flight plans, aircraft, animators, and jetway docking before clearing
-    const prevFpByReg = new Map();
-    const prevAcByReg = new Map();
-    const prevAnimByReg = new Map();
-    const prevDockedJwByReg = new Map(); // prevReg -> jetwayPk
-    for (const [k, rawV] of dictEntries(reDict)) {
-      if (k.startsWith('flight-plan:')) {
-        prevFpByReg.set(k.slice('flight-plan:'.length), resolveGraphNode(rawV, preRtIdx));
-      } else if (k.startsWith('aircraft:')) {
-        prevAcByReg.set(k.slice('aircraft:'.length), resolveGraphNode(rawV, preRtIdx));
-      } else if (k.startsWith('aircraft-animator:aircraft:')) {
-        prevAnimByReg.set(k.slice('aircraft-animator:aircraft:'.length), resolveGraphNode(rawV, preRtIdx));
-      } else if (k.startsWith('jetway:')) {
-        const jw = resolveGraphNode(rawV, preRtIdx);
-        const dockAc = jw ? resolveGraphNode(unwrapReactive(jw.DockingAircraft, preRtIdx), preRtIdx) : null;
-        if (dockAc) {
-          const fp = resolveGraphNode(dockAc._flightPlan, preRtIdx);
-          const m = (fp?.StaticItem?.$ref || '').match(/flight-plan:(.+)$/);
-          if (m) prevDockedJwByReg.set(m[1], k);
-        }
-      }
-    }
-
-    // Decide which departure flight docks at each jetway in this frame
+    // Decide which departure flight docks at each jetway in this frame.
+    // Hard rule: all aircraft are unconditionally re-synthesized from the flight schedule.
     // Rule: earliest departure on a stand served by `jetway:*` whose `OffBlockTime > snapshotSec`
-    // (or surviving already-docked unchanged departure) and whose aircraft type has docking doors.
+    // and whose aircraft type has docking doors.
     const standCandidatesForJw = new Map(); // normStand -> jetwayPk
     for (const [jwPk] of dictEntries(reDict)) {
       if (!jwPk.startsWith('jetway:')) continue;
@@ -1241,14 +1160,7 @@ function applyFlightEdits(container, editIntent, context = {}) {
         || (/^\d+$/.test(stand) ? standCandidatesForJw.get(String(parseInt(stand, 10))) : null);
       if (!jwPk) continue;
       const obSec = timeStrToSeconds(fl.OffBlockTime);
-      const prevReg = renamedFromNewReg.get(fl._Registration) || fl._Registration;
-      const wasDockedHere = prevDockedJwByReg.get(prevReg) === jwPk;
-      const uneditedSpatial = origStaticByReg.has(prevReg)
-        && scheduleSpatialSignature(origStaticByReg.get(prevReg)) === scheduleSpatialSignature(newStaticByReg.get(fl._Registration));
-      // Only dock if not yet pushed back at snapshotSec (or was already docked at this exact jetway unedited)
-      if (!wasDockedHere || !uneditedSpatial) {
-        if (snapshotSec != null && obSec != null && obSec <= snapshotSec) continue;
-      }
+      if (snapshotSec != null && obSec != null && obSec <= snapshotSec) continue;
       const cur = bestDockForJw.get(jwPk);
       const scoreSec = obSec ?? Infinity;
       if (!cur || scoreSec < cur.offBlockSec) {
@@ -1261,75 +1173,31 @@ function applyFlightEdits(container, editIntent, context = {}) {
       dockedJwByNewReg.set(fl._Registration, jwPk);
     }
 
-    // Build runtime `FlightPlan`, `Aircraft`, and `AircraftAnimator` objects
+    // Unconditionally synthesize fresh runtime `FlightPlan`, `Aircraft`, and `AircraftAnimator`
+    // for every flight (no preservation of pre-edit runtime aircraft state).
     const nextFpByReg = new Map();
     const nextAcByReg = new Map();
     const nextAnimByReg = new Map();
+    const hasSelectedTowPosition = schema.hasMember('ContextCross.Aircrafts.Aircraft', 'SelectedTowPosition');
 
     for (const fl of flights) {
       const reg = fl._Registration;
-      const prevReg = renamedFromNewReg.get(reg) || reg;
       const dep = isDepartureFlight(fl);
-      const prevStatic = origStaticByReg.get(prevReg) || null;
-      const nextStatic = newStaticByReg.get(reg);
-      const spatialUnchanged = Boolean(
-        prevStatic && scheduleSpatialSignature(prevStatic) === scheduleSpatialSignature(nextStatic),
-      );
-      const prevFp = prevFpByReg.get(prevReg) || null;
 
-      let fpObj;
-      if (spatialUnchanged && prevFp) {
-        fpObj = {
-          StaticItem: makePkRef('ContextCross.Models.FlightPlanStaticItem', `flight-plan:${reg}`),
-          _arrivalActualInBlockTime: prevFp._arrivalActualInBlockTime || UNSET_DATETIME_ISO,
-          _arrivalInBlockTime: dep ? UNSET_DATETIME_ISO : (prevFp._arrivalInBlockTime || computeEstimatedIso(fl.InBlockTime, fl.LandingTime, arrTaxiSec, baseDate)),
-          _arrivalRunway: dep ? null : String(fl.Runway || ''),
-          _arrivalStand: dep ? null : String(fl.Stand || ''),
-          _departureRunway: dep ? String(fl.Runway || '') : null,
-          _departureStand: dep ? String(fl.Stand || '') : null,
-          _departureTakeoffTime: dep ? (prevFp._departureTakeoffTime || computeEstimatedIso(fl.TakeoffTime, fl.OffBlockTime, depTaxiSec, baseDate)) : UNSET_DATETIME_ISO,
-        };
-      } else {
-        fpObj = {
-          StaticItem: makePkRef('ContextCross.Models.FlightPlanStaticItem', `flight-plan:${reg}`),
-          _arrivalActualInBlockTime: UNSET_DATETIME_ISO,
-          _arrivalInBlockTime: dep ? UNSET_DATETIME_ISO : computeEstimatedIso(fl.InBlockTime, fl.LandingTime, arrTaxiSec, baseDate),
-          _arrivalRunway: dep ? null : String(fl.Runway || ''),
-          _arrivalStand: dep ? null : String(fl.Stand || ''),
-          _departureRunway: dep ? String(fl.Runway || '') : null,
-          _departureStand: dep ? String(fl.Stand || '') : null,
-          _departureTakeoffTime: dep ? computeEstimatedIso(fl.TakeoffTime, fl.OffBlockTime, depTaxiSec, baseDate) : UNSET_DATETIME_ISO,
-        };
-      }
+      const fpObj = {
+        StaticItem: makePkRef('ContextCross.Models.FlightPlanStaticItem', `flight-plan:${reg}`),
+        _arrivalActualInBlockTime: UNSET_DATETIME_ISO,
+        _arrivalInBlockTime: dep ? UNSET_DATETIME_ISO : computeEstimatedIso(fl.InBlockTime, fl.LandingTime, arrTaxiSec, baseDate),
+        _arrivalRunway: dep ? null : String(fl.Runway || ''),
+        _arrivalStand: dep ? null : String(fl.Stand || ''),
+        _departureRunway: dep ? String(fl.Runway || '') : null,
+        _departureStand: dep ? String(fl.Stand || '') : null,
+        _departureTakeoffTime: dep ? computeEstimatedIso(fl.TakeoffTime, fl.OffBlockTime, depTaxiSec, baseDate) : UNSET_DATETIME_ISO,
+      };
       nextFpByReg.set(reg, fpObj);
 
-      // Preserve live checkpoint aircraft + animator if spatial/time schedule did NOT change
-      // AND docking status at jetway did NOT flip!
-      const prevAc = prevAcByReg.get(prevReg) || null;
-      const prevAnim = prevAnimByReg.get(prevReg) || null;
-      const wasDocked = prevDockedJwByReg.has(prevReg);
       const nowDocked = dockedJwByNewReg.has(reg);
-      if (spatialUnchanged && wasDocked === nowDocked) {
-        if (prevAc) {
-          prevAc.$type = 'ContextCross.Aircrafts.Aircraft';
-          prevAc._flightPlan = fpObj;
-          nextAcByReg.set(reg, prevAc);
-          const anim = prevAnim || makeAnimator(prevAc);
-          anim.$type = 'ContextCross.Models.AircraftAnimator';
-          anim.Aircraft = prevAc;
-          nextAnimByReg.set(reg, anim);
-        }
-        continue;
-      }
-
-      // Synthesize fresh runtime Aircraft + AircraftAnimator when active at `snapshotSec`
-      const hasSelectedTowPosition = schema.hasMember('ContextCross.Aircrafts.Aircraft', 'SelectedTowPosition');
       if (dep) {
-        const obSec = timeStrToSeconds(fl.OffBlockTime);
-        if (snapshotSec != null && obSec != null && obSec <= snapshotSec && !nowDocked) {
-          // Already departed prior to checkpoint snapshot
-          continue;
-        }
         const prof = getAircraftProfile(fl.AircraftType, profilesMap, approachCache);
         const built = synthesizeDepartureAircraft({
           fl,
@@ -1369,30 +1237,22 @@ function applyFlightEdits(container, editIntent, context = {}) {
     }
 
     // Update all `jetway:*` entries so docked aircraft share exact JS object identity with `aircraft:<reg>`
-    for (const [k, rawV] of dictEntries(reDict)) {
+    for (const [k] of dictEntries(reDict)) {
       if (!k.startsWith('jetway:')) continue;
-      const prevJw = resolveGraphNode(rawV, preRtIdx);
       const dockEntry = bestDockForJw.get(k);
       const dockReg = dockEntry ? dockEntry.fl._Registration : null;
       const dockAcObj = dockReg ? nextAcByReg.get(dockReg) : null;
 
       if (dockAcObj) {
-        const prevReg = renamedFromNewReg.get(dockReg) || dockReg;
-        if (prevJw && prevDockedJwByReg.get(prevReg) === k) {
-          prevJw.$type = 'ContextCross.Models.Jetway';
-          prevJw.DockingAircraft = makeReactive(dockAcObj);
-          dictSet(reDict, k, prevJw);
-        } else {
-          dictSet(reDict, k, {
-            $type: 'ContextCross.Models.Jetway',
-            AutoUndockFinished: false,
-            DockingAircraft: makeReactive(dockAcObj),
-            DockingDoorIndex: makeReactive(0),
-            Progress: makeReactive(Q32_ONE),
-            Status: 2,
-            TrigEvent: true,
-          });
-        }
+        dictSet(reDict, k, {
+          $type: 'ContextCross.Models.Jetway',
+          AutoUndockFinished: false,
+          DockingAircraft: makeReactive(dockAcObj),
+          DockingDoorIndex: makeReactive(0),
+          Progress: makeReactive(Q32_ONE),
+          Status: 2,
+          TrigEvent: true,
+        });
       } else {
         dictSet(reDict, k, {
           $type: 'ContextCross.Models.Jetway',
@@ -1430,7 +1290,7 @@ function applyFlightEdits(container, editIntent, context = {}) {
       dictSet(reDict, `aircraft-animator:aircraft:${reg}`, animObj);
     }
 
-    scrubRuntimeDependentsForFlightEdits(reDict, frame, preRtIdx, newRegsSet, validCallsigns, renamedRegs);
+    scrubRuntimeDependentsForFlightEdits(reDict, frame, preRtIdx);
 
     frame.runtimeData = normalizeDocumentGraph(
       frame.runtimeData,

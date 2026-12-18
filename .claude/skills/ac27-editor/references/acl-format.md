@@ -148,6 +148,13 @@ The schema hash is the canonical (sorted-key, compact UTF-8) SHA-256 of the embe
 
 `openV3Acl(bytes)` exposes editor-shaped readers (`readFlights`, `readConfigResolved`, `readTimelines`, `readScenery*`, `readStarWaypoint`/SID/APPR helpers, etc.), `applyEdits({config, weatherTimeline, windTimeline, runwayTimeline, sceneryGraph, flights})`, `toBuffer()`, and `saveToFile(path, opts)`. `saveToFile` checks the source SHA-256 (`STALE_ACL_SOURCE` / `StaleSourceError` if it changed), validates the whole container against the schema, stages to a hidden temp file, optionally writes `.bak`, then atomically renames. v3 `.demo.acl` levels keep their own `endTime` and are the only v3 files whose schedule is trimmed on load (`src/acl/demo_window.js`).
 
+### v3 flight writer hard rule (`writers_flights.js`)
+
+On every flight save (`applyFlightEdits`), **all** checkpoint runtime aircraft are unconditionally re-synthesized from the flight schedule regardless of whether any individual flight's schedule changed (no preserved vs. re-synthesized split):
+
+- Every flight emits a fresh runtime `FlightPlan`, `Aircraft`, `AircraftAnimator`, and clean `Jetway` docking state (departures with `OffBlockTime > snapshotSec` dock earliest-first on jetway stands; departures with `OffBlockTime <= snapshotSec` are synthesized as undocked standalone parked aircraft at `_state: 10`, waiting for pushback on Ground).
+- `scrubRuntimeDependentsForFlightEdits()` unconditionally purges all pre-edit aircraft-bound runtime state from each checkpoint frame — `singleton:game-event-schedule.EventQueue` entries referencing any `aircraft:*` or `Aircraft` object (preventing stale `FrequencyUpdated` Tower→Ground events from firing against freshly synthesized arrivals with `SelectedRunwayExitIndex: -1` and crashing `CreateCaptainRequestTaxiWhenApproach`), `singleton:scoring-state` lists & `PlayerRequestedDepartureContacts`, `physical-runway:*._latestDepartureRoll`, `AircraftGroundIdleScoreStateEntity.RecordsByLeg`, and `frame.recentMessages` mentioning `aircraft:*` — while preserving non-aircraft system events.
+
 ### v3 pushback-path validation (`pushback_validation.js` + `ground_painter_save.js`)
 
 During `LevelLifecycleService.AdvanceTo(ServiceInitialized)`, Unity's `TaxiTimeEstimator.ApplyEstimatedEndTimes` calls `PushbackPathBuilder.FindRawPushbackPath` independently for every advertised `FixedTaxiNavigationPoint` (`Type=3`) in `stand.PushbackLimitPositions` whenever `stand.EgressType === 0 && PushbackLimitPositions.Length > 0`, throwing `InvalidOperationException: NavigationService returned an empty pushback path` if any single option fails.
