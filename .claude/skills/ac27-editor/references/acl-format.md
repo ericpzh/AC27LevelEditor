@@ -95,7 +95,7 @@ The three timeline sections inside `MetaData` hold frame entries with string `Ti
 
 ## GATCARC4 Storage v3 (Current Format)
 
-The `2026-12-28` game build ships **GATCARC4 storage version 3** (`gatcarc4-v3`) for every `.acl` (40 files across KDCA/KJFK/ZGSZ/ZSJN; EGLC is CSV-only), all using schema `4db0fe41…d5cc9e` (24 with 1 initial `MARF` frame, 16 with 0 `MARF` frames). The editor detects it per file in `src/acl/archive.js` and routes it to `src/acl/v3/handler.js`; v1/v2/legacy-text stay on `legacy_handler.js`. The authoritative wire reference is `src/acl/v3/WIRE_CONTRACT.md`; the bundled schema registry (`src/acl/v3/schema_registry.js`) supports `2bd31dff`, `ca34c2ab`, `cdbc147d`, `ecf78707`, `48e724d8`, and `4db0fe41`.
+The `2026-12-28` game build ships **GATCARC4 storage version 3** (`gatcarc4-v3`) for every `.acl` (40 files across KDCA/KJFK/ZGSZ/ZSJN; EGLC is CSV-only), all using schema `4db0fe41…d5cc9e` (24 with 1 initial `MARF` frame, 16 with 0 `MARF` frames). The editor detects it per file in `src/acl/archive.js` and routes it to `src/acl/v3/handler.js`; v1/v2/legacy-text stay on `legacy_handler.js`. The authoritative wire reference is `src/acl/v3/WIRE_CONTRACT.md`; the bundled schema registry (`src/acl/v3/schema_registry.js`) supports the active shipped schemas: non-nightly `ca34c2ab` + `ecf78707`, and nightly `4db0fe41`.
 
 ### Container framing
 

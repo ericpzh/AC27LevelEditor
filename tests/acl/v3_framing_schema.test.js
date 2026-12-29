@@ -38,11 +38,8 @@ const {
   TARGET_SCHEMA_HASH,
   LATEST_SCHEMA_HASH,
   SUPPORTED_SCHEMA_HASHES,
-  SCHEMA_HASH_2BD31DFF,
   SCHEMA_HASH_CA34C2AB,
-  SCHEMA_HASH_CDBC147D,
   SCHEMA_HASH_ECF78707,
-  SCHEMA_HASH_48E724D8,
   SCHEMA_HASH_4DB0FE41,
   SchemaError,
   SchemaValidationError,
@@ -68,11 +65,8 @@ const {
 describe('GATCARC4 v3 — Schema Registry & Hash Canonicalization', () => {
   it('computes exact SHA-256 and exposes capability metadata for every bundled wire schema', () => {
     expect(SUPPORTED_SCHEMA_HASHES).toEqual([
-      SCHEMA_HASH_2BD31DFF,
       SCHEMA_HASH_CA34C2AB,
-      SCHEMA_HASH_CDBC147D,
       SCHEMA_HASH_ECF78707,
-      SCHEMA_HASH_48E724D8,
       SCHEMA_HASH_4DB0FE41,
     ]);
     expect(LATEST_SCHEMA_HASH).toBe(SCHEMA_HASH_4DB0FE41);
@@ -100,12 +94,6 @@ describe('GATCARC4 v3 — Schema Registry & Hash Canonicalization', () => {
     expect(legacy.hasMember('ContextCross.Aircrafts.Aircraft', 'SelectedTowPosition')).toBe(true);
     expect(legacy.hasMember('ContextCross.Saves.LevelConfig', 'taxiNavigationDataFile')).toBe(true);
 
-    const mid = getSchemaForHash(SCHEMA_HASH_CDBC147D);
-    expect(mid.usesTypedNavigationPoints()).toBe(false);
-    expect(mid.hasMember('ContextCross.Aircrafts.Aircraft', 'SelectedTowPosition')).toBe(false);
-    expect(mid.hasMember('ContextCross.Models.FixedTaxiNavigationPoint', 'CrossTaxiwayNames')).toBe(false);
-    expect(mid.hasMember('ContextCross.Saves.LevelConfig', 'taxiNavigationDataFile')).toBe(false);
-
     const ecf = getSchemaForHash(SCHEMA_HASH_ECF78707);
     expect(ecf.usesTypedNavigationPoints()).toBe(true);
     expect(ecf.usesEntityDefinitions()).toBe(false);
@@ -117,14 +105,6 @@ describe('GATCARC4 v3 — Schema Registry & Hash Canonicalization', () => {
     expect(ecf.hasType('ContextCross.Models.RunwayExitNavigationPoint')).toBe(true);
     expect(ecf.hasMember('ContextCross.Aircrafts.Aircraft', 'SelectedTowPosition')).toBe(false);
     expect(ecf.hasMember('ContextCross.Saves.LevelConfig', 'taxiNavigationDataFile')).toBe(false);
-
-    const defsMid = getSchemaForHash(SCHEMA_HASH_48E724D8);
-    expect(defsMid.usesTypedNavigationPoints()).toBe(true);
-    expect(defsMid.usesEntityDefinitions()).toBe(true);
-    expect(defsMid.usesMergedStaticEntities()).toBe(false);
-    expect(defsMid.usesUnwrappedStaticGeometry()).toBe(false);
-    expect(defsMid.usesPascalLevelConfig()).toBe(true);
-    expect(defsMid.usesFlightPlanSpecification()).toBe(false);
 
     const latest = getSchemaForHash(SCHEMA_HASH_4DB0FE41);
     expect(latest.usesTypedNavigationPoints()).toBe(true);
