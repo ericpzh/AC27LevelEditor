@@ -321,7 +321,7 @@ export function runTripleValidation(flights, airportValues, currentAirport, audi
           }
         }
         if (trimmedLang && v3AudioObj.knownChannelConfig) {
-          const atcList = v3AudioObj.sessionAtcVoices || v3AudioObj.atcVoicesByLang?.[trimmedLang] || [];
+          const atcList = v3AudioObj.atcVoicesByLang?.[trimmedLang] || [];
           for (const atcVoice of atcList) {
             const atcClips = v3AudioObj.atcCallsigns?.[atcVoice];
             if (!Array.isArray(atcClips) || !atcClips.includes(trimmedCs)) {

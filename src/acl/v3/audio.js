@@ -382,11 +382,19 @@ function lookupV3Callsigns(clipIndex, { captainVoice = null, atcVoices = [] } = 
  * @param {{ captainVoice?: string|null }} options
  */
 function lookupV3CallsignsForAirport(gameRoot, icao, { captainVoice = null } = {}) {
+  const catalog = loadV3VoiceCatalog(gameRoot);
   const clipIndex = loadV3ClipIndex(gameRoot);
   const channelCfg = loadV3ChannelConfig(gameRoot, icao);
 
   const cap = typeof captainVoice === 'string' && captainVoice.trim() ? captainVoice.trim() : null;
-  const atcVoices = Object.values(channelCfg.atcVoicesByLang).flat();
+  const capLang = cap ? (catalog.voiceLanguages[cap] || '') : '';
+  let atcVoices;
+  if (channelCfg.known && capLang) {
+    atcVoices = channelCfg.atcVoicesByLang[capLang] || [];
+    if (atcVoices.length === 0) return { byAirline: {}, allCallsigns: [], allAirlines: [] };
+  } else {
+    atcVoices = Object.values(channelCfg.atcVoicesByLang).flat();
+  }
 
   return lookupV3Callsigns(clipIndex, { captainVoice: cap, atcVoices });
 }
@@ -415,12 +423,21 @@ function loadV3AirportAudio(gameRoot, icao) {
     return !vLang || langFilter.has(vLang);
   });
 
-  // Step 2: Allocatable callsigns per catalog captain voice against this airport's ATC voice(s)
+  // Step 2: Allocatable callsigns per catalog captain voice against this airport's
+  // language-matched ATC voice(s) (matching CallsignService per-language channel routing).
   const allocatableLookupByVoice = {};
   for (const capVoice of catalog.captainVoices) {
+    const capLang = catalog.voiceLanguages[capVoice] || '';
+    if (channelCfg.known && capLang && !channelCfg.atcVoicesByLang[capLang]?.length) {
+      allocatableLookupByVoice[capVoice] = { byAirline: {}, allCallsigns: [], allAirlines: [] };
+      continue;
+    }
+    const langAtcVoices = (channelCfg.known && capLang)
+      ? channelCfg.atcVoicesByLang[capLang]
+      : sessionAtcVoices;
     allocatableLookupByVoice[capVoice] = lookupV3Callsigns(clipIndex, {
       captainVoice: capVoice,
-      atcVoices: sessionAtcVoices,
+      atcVoices: langAtcVoices,
     });
   }
 

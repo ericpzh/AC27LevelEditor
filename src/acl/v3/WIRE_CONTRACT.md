@@ -5,17 +5,17 @@
 - **Source builds:** *Airport Control 27* (Steam AppID `3328490`):
   - `2026-11-12T20:40:31Z` (`GameAssembly.dll` 131,855,360 bytes) — schema `ca34c2ab`.
   - `2026-12-03T21:57:54Z` (`GameAssembly.dll` 132,798,464 bytes) — added typed navigation point schema `ecf78707` alongside migration schemas `cdbc147d` and `2bd31dff`.
+  - `2026-12-28T22:29:43Z` (`GameAssembly.dll` 107,821,056 bytes) — added `48e724d8` (renamed `StaticItems` → `EntityDefinitions`, PascalCase `LevelConfig`) and `4db0fe41` (merged `StaticEntities`, unwrapped static geometry, `AreaCollection`, `FlightPlanDefinition.Specification`, embedded static catalogs, `header.isTutorial`, and 0-frame archives).
 - **Bundled wire schemas** (extracted from `<gameRoot>/GroundATC_Data/il2cpp_data/Metadata/global-metadata.dat`, verified via `computeSchemaHash(schema)`):
   - `2bd31dff243a58d3cd57383c3cd14c696b25ab763109571d6c573903baa91b88` (`src/acl/v3/schema_2bd31dff.json`) — early v3 schema without `wire.routeProgress`.
   - `ca34c2ab4444042a719e43df7896794fd87ceb05977556bd405dc51e59721510` (`src/acl/v3/schema_ca34c2ab.json`) — legacy `FixedTaxiNavigationPoint` + `SelectedTowPosition` + legacy `LevelConfig` offset/nav-file fields.
   - `cdbc147d1b263b5decbed2440db7111d0b5c29907483b684da06ac37c4bd595e` (`src/acl/v3/schema_cdbc147d.json`) — intermediate schema removing `SelectedTowPosition`, `TowTargetNavigationPointPk`, `FixedTaxiNavigationPoint.{CrossTaxiwayNames,Direction}`, and legacy `LevelConfig` offset/nav-file fields.
-  - `ecf78707229810626c3c9a93a9e0003ef2a6a98de1e36ad41675f5e1a05d044b` (`src/acl/v3/schema_ecf78707.json`) — latest schema replacing `FixedTaxiNavigationPoint` with typed `StandNavigationPoint`, `PushbackNavigationPoint`, `RunwayEntryNavigationPoint`, and `RunwayExitNavigationPoint`.
+  - `ecf78707229810626c3c9a93a9e0003ef2a6a98de1e36ad41675f5e1a05d044b` (`src/acl/v3/schema_ecf78707.json`) — typed `StandNavigationPoint`, `PushbackNavigationPoint`, `RunwayEntryNavigationPoint`, and `RunwayExitNavigationPoint`.
+  - `48e724d833cc9130b07d3abaa14448faa2b68277dc21deb097008ab773fd196d` (`src/acl/v3/schema_48e724d8.json`) — renames `StaticItems` / `*StaticItem` to `EntityDefinitions` / `*Definition`, adds `Definition` refs to runtime `Jetway`/`PhysicalRunway`/`RadioChannel`, moves `BaseTime` into PascalCase `LevelConfig`.
+  - `4db0fe41581a5cb438aee27d5e4b097f979497d688bca4005a1fa88b98d5cc9e` (`src/acl/v3/schema_4db0fe41.json`) — latest schema merging `PKStaticEntities` + `NonPKStaticEntities` into `StaticEntities`, unwrapping `ReactiveProperty` on static scenery (`TaxiwayNode.Position`, `TaxiwaySegment.Nodes`, `AirwaySegment.Nodes`, `Area.NodePositions`), wrapping areas in `AreaCollection` (`singleton:areas`), replacing `FlightPlanDefinition.AircraftType` with `Specification` (`AircraftSpecification`), and embedding static catalogs/specs in `StaticEntities`.
 - **Shipped corpus (40 `.acl` files across 5 airports):**
   - `EGLC`: 0 `.acl` files (`flight_schedule.csv` only).
-  - `KDCA` (9 files): mixed `ca34c2ab` and `ecf78707`.
-  - `KJFK` (10 files): `ecf78707`.
-  - `ZGSZ` (8 files): mixed `ca34c2ab` and `ecf78707`.
-  - `ZSJN` (13 files): mixed `ca34c2ab` and `ecf78707`.
+  - `KDCA` (9 files), `KJFK` (10 files), `ZGSZ` (8 files), `ZSJN` (13 files): all 40 files use `4db0fe41` (24 with 1 `MARF` initial frame, 16 with 0 `MARF` frames).
   - Every archive header version is `3`, every `MARF` checkpoint frame version is `3`, and every header `schemaHash` is validated against the bundled schema registry.
 - **Reproducing the corpus check:**
   ```bash

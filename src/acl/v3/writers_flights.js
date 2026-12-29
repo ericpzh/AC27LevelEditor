@@ -50,6 +50,9 @@ const {
   resolveGraphNode,
   unwrapReactive,
   unwrapTypedArray,
+  getStaticEntitiesDict,
+  getEntityDefinitionsDict,
+  getTaxiwayNodePositionRaw,
   normalizeDocumentGraph,
 } = require('./graph');
 const {
@@ -218,7 +221,7 @@ function normalizeV3FlightsForGameCompat(container, flights, { standPool, approa
           const jw = resolveGraphNode(rawV, rtIdx);
           const ac = jw ? resolveGraphNode(unwrapReactive(jw.DockingAircraft, rtIdx), rtIdx) : null;
           const fp = ac ? resolveGraphNode(ac._flightPlan, rtIdx) : null;
-          const refStr = fp?.StaticItem?.$ref || '';
+          const refStr = fp?.Definition?.$ref || fp?.StaticItem?.$ref || '';
           const m = refStr.match(/flight-plan:(.+)$/);
           if (m) {
             const toIso = parseIsoWallClock(fp._departureTakeoffTime);
@@ -288,7 +291,7 @@ function normalizeV3FlightsForGameCompat(container, flights, { standPool, approa
 
   // 2 & 3. Docked-stand occupancy + arrival separation
   {
-    const endSec = timeStrToSeconds(container.metaData?.Config?.endTime);
+    const endSec = timeStrToSeconds(container.metaData?.Config?.endTime || container.metaData?.Config?.EndTime);
     const standInfo = new Map();
     const dockedByStand = new Map();
     const bestDep = new Map();
@@ -364,47 +367,78 @@ function normalizeV3FlightsForGameCompat(container, flights, { standPool, approa
 
     const arrs = flights.filter((f) => !isDepartureFlight(f));
     arrs.sort((a, b) => (timeStrToSeconds(a.LandingTime) ?? 0) - (timeStrToSeconds(b.LandingTime) ?? 0));
-    for (const fl of arrs) {
-      const t = timeStrToSeconds(fl.LandingTime);
-      const reg = fl._Registration;
-      const stand = String(fl.Stand || '').trim();
-      if (!stand || t == null) continue;
-      if (safeForArr(stand, reg, t)) {
-        if (!standInfo.has(stand)) standInfo.set(stand, { arrs: [], deps: [] });
-        standInfo.get(stand).arrs.push({ t, reg });
-        continue;
-      }
-      let newStand = null;
-      for (const cand of candidateStands) {
-        if (safeForArr(cand, reg, t)) { newStand = cand; break; }
-      }
-      if (newStand === null) {
-        let best = null, bestViol = Infinity;
-        for (const cand of candidateStands) {
-          if (dockedViolation(cand, reg, t) || arrDepViolation(cand, t) > 0) continue;
-          const v = arrGapViolationSec(cand, t);
-          if (v < bestViol) { bestViol = v; best = cand; }
+
+    // In 4db0fe41+, ApronService.Allocate reserves single-leg arrivals for [MinValue, MaxValue]
+    // (0001-01-01..9999-12-31) and departures for [MinValue, OffBlockTime], so any two distinct
+    // registrations on the same stand collide during ActivateInitialSchedule. Assign unique
+    // stands per registration whenever free stands exist in the airport's stand pool.
+    const schema = getSchemaForHash(container.header.schemaHash);
+    if (schema.usesMergedStaticEntities()) {
+      const usedStandOwner = new Map(); // stand -> registration
+      const claimOrMove = (fl) => {
+        const reg = fl._Registration;
+        const stand = String(fl.Stand || '').trim();
+        if (!stand) return;
+        const existingOwner = usedStandOwner.get(stand);
+        if (!existingOwner || existingOwner === reg) {
+          usedStandOwner.set(stand, reg);
+          return;
         }
-        newStand = best;
-      }
-      if (newStand === null) {
-        let best = null, bestScore = Infinity;
-        for (const cand of candidateStands) {
-          if (dockedViolation(cand, reg, t)) continue;
-          const score = arrDepViolation(cand, t) * 500 + arrGapViolationSec(cand, t);
-          if (score < bestScore) { bestScore = score; best = cand; }
+        const freeStand = candidateStands.find((cand) => !usedStandOwner.has(cand));
+        if (freeStand) {
+          fl.Stand = freeStand;
+          usedStandOwner.set(freeStand, reg);
+          result.moved++;
         }
-        newStand = best;
+      };
+      // Process departures first (preserving docked stands), then arrivals in chronological order
+      const deps = flights.filter((f) => isDepartureFlight(f));
+      deps.sort((a, b) => (timeStrToSeconds(a.OffBlockTime) ?? 0) - (timeStrToSeconds(b.OffBlockTime) ?? 0));
+      for (const fl of deps) claimOrMove(fl);
+      for (const fl of arrs) claimOrMove(fl);
+    } else {
+      for (const fl of arrs) {
+        const t = timeStrToSeconds(fl.LandingTime);
+        const reg = fl._Registration;
+        const stand = String(fl.Stand || '').trim();
+        if (!stand || t == null) continue;
+        if (safeForArr(stand, reg, t)) {
+          if (!standInfo.has(stand)) standInfo.set(stand, { arrs: [], deps: [] });
+          standInfo.get(stand).arrs.push({ t, reg });
+          continue;
+        }
+        let newStand = null;
+        for (const cand of candidateStands) {
+          if (safeForArr(cand, reg, t)) { newStand = cand; break; }
+        }
+        if (newStand === null) {
+          let best = null, bestViol = Infinity;
+          for (const cand of candidateStands) {
+            if (dockedViolation(cand, reg, t) || arrDepViolation(cand, t) > 0) continue;
+            const v = arrGapViolationSec(cand, t);
+            if (v < bestViol) { bestViol = v; best = cand; }
+          }
+          newStand = best;
+        }
+        if (newStand === null) {
+          let best = null, bestScore = Infinity;
+          for (const cand of candidateStands) {
+            if (dockedViolation(cand, reg, t)) continue;
+            const score = arrDepViolation(cand, t) * 500 + arrGapViolationSec(cand, t);
+            if (score < bestScore) { bestScore = score; best = cand; }
+          }
+          newStand = best;
+        }
+        if (newStand === null) {
+          if (!standInfo.has(stand)) standInfo.set(stand, { arrs: [], deps: [] });
+          standInfo.get(stand).arrs.push({ t, reg });
+          continue;
+        }
+        fl.Stand = newStand;
+        result.moved++;
+        if (!standInfo.has(newStand)) standInfo.set(newStand, { arrs: [], deps: [] });
+        standInfo.get(newStand).arrs.push({ t, reg });
       }
-      if (newStand === null) {
-        if (!standInfo.has(stand)) standInfo.set(stand, { arrs: [], deps: [] });
-        standInfo.get(stand).arrs.push({ t, reg });
-        continue;
-      }
-      fl.Stand = newStand;
-      result.moved++;
-      if (!standInfo.has(newStand)) standInfo.set(newStand, { arrs: [], deps: [] });
-      standInfo.get(newStand).arrs.push({ t, reg });
     }
   }
 
@@ -441,7 +475,24 @@ function normalizeV3FlightsForGameCompat(container, flights, { standPool, approa
   return result;
 }
 
-function buildStaticFlightPlanItem(fl, baseDate, prevItem) {
+function buildAircraftSpecLookup(staticData, sIdx) {
+  const byKey = new Map();
+  const stDict = getStaticEntitiesDict(staticData, sIdx);
+  if (!stDict) return byKey;
+  for (const [pk, rawVal] of dictEntries(stDict)) {
+    if (!pk.startsWith('aircraft-spec:')) continue;
+    const spec = resolveGraphNode(rawVal, sIdx);
+    if (!spec || typeof spec !== 'object') continue;
+    const typeName = String(spec.AircraftType || pk.slice('aircraft-spec:'.length) || '').trim();
+    const designator = String(spec.Designator || '').trim();
+    if (typeName) byKey.set(typeName, spec);
+    if (designator && !byKey.has(designator)) byKey.set(designator, spec);
+    byKey.set(pk, spec);
+  }
+  return byKey;
+}
+
+function buildStaticFlightPlanItem(fl, baseDate, prevItem, schema = null, specLookup = null) {
   const reg = fl._Registration;
   const dep = isDepartureFlight(fl);
   const label = String(fl.CallSign || reg || 'unknown').trim();
@@ -454,12 +505,32 @@ function buildStaticFlightPlanItem(fl, baseDate, prevItem) {
     throw new Error(`Flight "${label}" is missing required Voice`);
   }
 
+  const fpTypeName = schema ? schema.getFlightPlanStaticTypeName() : 'ContextCross.Models.FlightPlanStaticItem';
+  const usesSpec = schema ? schema.usesFlightPlanSpecification() : false;
+  const acTypeStr = String(fl.AircraftType || '').trim();
+  let specField = null;
+  if (usesSpec) {
+    let specObj = (specLookup && acTypeStr && specLookup.get(acTypeStr))
+      || (specLookup && acTypeStr && specLookup.get(`aircraft-spec:${acTypeStr}`))
+      || null;
+    if (!specObj && prevItem?.Specification) {
+      specObj = prevItem.Specification;
+    }
+    if (!specObj && specLookup && specLookup.size > 0) {
+      // Fallback to first available specification in StaticEntities if unknown type
+      specObj = specLookup.values().next().value || null;
+    }
+    specField = { Specification: specObj };
+  } else {
+    specField = { AircraftType: String(fl.AircraftType || '') };
+  }
+
   if (dep) {
     const offBlockIso = formatEditorTimeToIso(fl.OffBlockTime, baseDate);
     const takeoffIso = fl.TakeoffTime ? formatEditorTimeToIso(fl.TakeoffTime, baseDate) : UNSET_DATETIME_ISO;
     return {
-      $type: 'ContextCross.Models.FlightPlanStaticItem',
-      AircraftType: String(fl.AircraftType || ''),
+      $type: fpTypeName,
+      ...specField,
       AirlineName: String(fl.AirlineName || ''),
       InitialArrival: null,
       InitialDeparture: {
@@ -480,8 +551,8 @@ function buildStaticFlightPlanItem(fl, baseDate, prevItem) {
   const landingIso = formatEditorTimeToIso(fl.LandingTime, baseDate);
   const inBlockIso = fl.InBlockTime ? formatEditorTimeToIso(fl.InBlockTime, baseDate) : UNSET_DATETIME_ISO;
   return {
-    $type: 'ContextCross.Models.FlightPlanStaticItem',
-    AircraftType: String(fl.AircraftType || ''),
+    $type: fpTypeName,
+    ...specField,
     AirlineName: String(fl.AirlineName || ''),
     InitialArrival: {
       ActualInBlockTime: prevActualInBlock,
@@ -502,7 +573,7 @@ function buildStaticFlightPlanItem(fl, baseDate, prevItem) {
 
 function buildStandMetersMap(staticData, sIdx) {
   const map = new Map(); // standIdent -> { noseM: [x,y,z], tailM: [x,y,z] }
-  const pkDict = resolveGraphNode(staticData?.PKStaticEntities, sIdx);
+  const pkDict = getStaticEntitiesDict(staticData, sIdx);
   if (!pkDict) return map;
   for (const [pk, rawVal] of dictEntries(pkDict)) {
     if (!pk.startsWith('stand:')) continue;
@@ -510,8 +581,8 @@ function buildStandMetersMap(staticData, sIdx) {
     if (!st) continue;
     const noseNode = resolveGraphNode(st.NosePosition, sIdx);
     const tailNode = resolveGraphNode(st.TailPosition, sIdx);
-    const nTuple = noseNode ? unwrapReactive(noseNode.ReactivePosition, sIdx) : null;
-    const tTuple = tailNode ? unwrapReactive(tailNode.ReactivePosition, sIdx) : null;
+    const nTuple = noseNode ? getTaxiwayNodePositionRaw(noseNode, sIdx) : null;
+    const tTuple = tailNode ? getTaxiwayNodePositionRaw(tailNode, sIdx) : null;
     if (!Array.isArray(nTuple) || !Array.isArray(tTuple)) continue;
     const entry = {
       noseM: [decodeQ32(nTuple[0]), decodeQ32(nTuple[1]), decodeQ32(nTuple[2])],
@@ -536,7 +607,7 @@ function buildStandMetersMap(staticData, sIdx) {
 
 function buildJetwayStandLookup(staticData, sIdx) {
   const jwToStands = new Map(); // "jetway:01" -> string[]
-  const siDict = resolveGraphNode(staticData?.StaticItems, sIdx);
+  const siDict = getEntityDefinitionsDict(staticData, sIdx);
   if (!siDict) return jwToStands;
   for (const [pk, rawVal] of dictEntries(siDict)) {
     if (!pk.startsWith('jetway:')) continue;
@@ -560,7 +631,7 @@ function buildJetwayStandLookup(staticData, sIdx) {
 
 function buildRadioChannelTypeMap(staticData, sIdx) {
   const map = new Map(); // "radio-channel:121.85" -> Type (2=Ground, 3=Tower, 5=Approach)
-  const siDict = resolveGraphNode(staticData?.StaticItems, sIdx);
+  const siDict = getEntityDefinitionsDict(staticData, sIdx);
   if (!siDict) return map;
   for (const [pk, rawVal] of dictEntries(siDict)) {
     if (!pk.startsWith('radio-channel:')) continue;
@@ -1008,10 +1079,13 @@ function applyFlightEdits(container, editIntent, context = {}) {
 
   // Snapshot original static items & capture pre-mutation StaticData index
   const preStaticIdx = indexDocumentGraph(container.staticData, schema.roots.static, schema);
-  const siDict = resolveGraphNode(container.staticData.StaticItems, preStaticIdx);
+  const siDict = getEntityDefinitionsDict(container.staticData, preStaticIdx);
   if (!siDict) {
-    throw new Error('applyFlightEdits: StaticData.StaticItems is missing');
+    throw new Error(`applyFlightEdits: StaticData.${schema.getEntityDefinitionsFieldName()} is missing`);
   }
+  const specLookup = schema.usesFlightPlanSpecification()
+    ? buildAircraftSpecLookup(container.staticData, preStaticIdx)
+    : null;
 
   const origStaticByReg = new Map();
   for (const [pk, rawVal] of dictEntries(siDict)) {
@@ -1058,8 +1132,8 @@ function applyFlightEdits(container, editIntent, context = {}) {
     fl._fpGuid = `flight-plan:${newReg}`;
   }
 
-  // 2. Rebuild `StaticData.StaticItems["flight-plan:<REG>"]`
-  const baseDate = parseIsoWallClock(container.metaData?.BaseTime)?.datePrefix || DEFAULT_BASE_DATE;
+  // 2. Rebuild `StaticData.<StaticItems|EntityDefinitions>["flight-plan:<REG>"]`
+  const baseDate = parseIsoWallClock(container.metaData?.BaseTime || container.metaData?.Config?.BaseTime)?.datePrefix || DEFAULT_BASE_DATE;
   for (const [pk] of dictEntries(siDict)) {
     if (pk.startsWith('flight-plan:')) {
       dictDelete(siDict, pk);
@@ -1070,7 +1144,7 @@ function applyFlightEdits(container, editIntent, context = {}) {
     const reg = fl._Registration;
     const prevReg = renamedFromNewReg.get(reg) || reg;
     const prevItem = origStaticByReg.get(prevReg) || null;
-    const item = buildStaticFlightPlanItem(fl, baseDate, prevItem);
+    const item = buildStaticFlightPlanItem(fl, baseDate, prevItem, schema, specLookup);
     dictSet(siDict, `flight-plan:${reg}`, item);
   }
 
@@ -1110,7 +1184,7 @@ function applyFlightEdits(container, editIntent, context = {}) {
     if (parsedCdt) {
       snapshotSec = parsedCdt.exactSecSinceMidnight;
     } else if (snapshotSec == null) {
-      const parsedBt = parseIsoWallClock(container.metaData?.BaseTime);
+      const parsedBt = parseIsoWallClock(container.metaData?.BaseTime || container.metaData?.Config?.BaseTime);
       if (parsedBt) snapshotSec = parsedBt.exactSecSinceMidnight;
     }
 
@@ -1179,13 +1253,16 @@ function applyFlightEdits(container, editIntent, context = {}) {
     const nextAcByReg = new Map();
     const nextAnimByReg = new Map();
     const hasSelectedTowPosition = schema.hasMember('ContextCross.Aircrafts.Aircraft', 'SelectedTowPosition');
+    const fpRefMember = schema.getFlightPlanRefMemberName();
+    const fpStaticType = schema.getFlightPlanStaticTypeName();
+    const hasJetwayDefinition = schema.hasMember('ContextCross.Models.Jetway', 'Definition');
 
     for (const fl of flights) {
       const reg = fl._Registration;
       const dep = isDepartureFlight(fl);
 
       const fpObj = {
-        StaticItem: makePkRef('ContextCross.Models.FlightPlanStaticItem', `flight-plan:${reg}`),
+        [fpRefMember]: makePkRef(fpStaticType, `flight-plan:${reg}`),
         _arrivalActualInBlockTime: UNSET_DATETIME_ISO,
         _arrivalInBlockTime: dep ? UNSET_DATETIME_ISO : computeEstimatedIso(fl.InBlockTime, fl.LandingTime, arrTaxiSec, baseDate),
         _arrivalRunway: dep ? null : String(fl.Runway || ''),
@@ -1247,6 +1324,7 @@ function applyFlightEdits(container, editIntent, context = {}) {
         dictSet(reDict, k, {
           $type: 'ContextCross.Models.Jetway',
           AutoUndockFinished: false,
+          ...(hasJetwayDefinition ? { Definition: makePkRef('ContextCross.Models.JetwayDefinition', k) } : {}),
           DockingAircraft: makeReactive(dockAcObj),
           DockingDoorIndex: makeReactive(0),
           Progress: makeReactive(Q32_ONE),
@@ -1257,6 +1335,7 @@ function applyFlightEdits(container, editIntent, context = {}) {
         dictSet(reDict, k, {
           $type: 'ContextCross.Models.Jetway',
           AutoUndockFinished: false,
+          ...(hasJetwayDefinition ? { Definition: makePkRef('ContextCross.Models.JetwayDefinition', k) } : {}),
           DockingAircraft: makeReactive(null),
           DockingDoorIndex: makeReactive(-1),
           Progress: makeReactive(0),

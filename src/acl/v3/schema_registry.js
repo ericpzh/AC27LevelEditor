@@ -8,19 +8,25 @@ const schema2bd31dff = require('./schema_2bd31dff.json');
 const schemaCa34c2ab = require('./schema_ca34c2ab.json');
 const schemaCdbc147d = require('./schema_cdbc147d.json');
 const schemaEcf78707 = require('./schema_ecf78707.json');
+const schema48e724d8 = require('./schema_48e724d8.json');
+const schema4db0fe41 = require('./schema_4db0fe41.json');
 
 const SCHEMA_HASH_2BD31DFF = '2bd31dff243a58d3cd57383c3cd14c696b25ab763109571d6c573903baa91b88';
 const SCHEMA_HASH_CA34C2AB = 'ca34c2ab4444042a719e43df7896794fd87ceb05977556bd405dc51e59721510';
 const SCHEMA_HASH_CDBC147D = 'cdbc147d1b263b5decbed2440db7111d0b5c29907483b684da06ac37c4bd595e';
 const SCHEMA_HASH_ECF78707 = 'ecf78707229810626c3c9a93a9e0003ef2a6a98de1e36ad41675f5e1a05d044b';
+const SCHEMA_HASH_48E724D8 = '48e724d833cc9130b07d3abaa14448faa2b68277dc21deb097008ab773fd196d';
+const SCHEMA_HASH_4DB0FE41 = '4db0fe41581a5cb438aee27d5e4b097f979497d688bca4005a1fa88b98d5cc9e';
 
 const TARGET_SCHEMA_HASH = SCHEMA_HASH_CA34C2AB;
-const LATEST_SCHEMA_HASH = SCHEMA_HASH_ECF78707;
+const LATEST_SCHEMA_HASH = SCHEMA_HASH_4DB0FE41;
 const BUNDLED_SCHEMAS = [
   [SCHEMA_HASH_2BD31DFF, schema2bd31dff],
   [SCHEMA_HASH_CA34C2AB, schemaCa34c2ab],
   [SCHEMA_HASH_CDBC147D, schemaCdbc147d],
   [SCHEMA_HASH_ECF78707, schemaEcf78707],
+  [SCHEMA_HASH_48E724D8, schema48e724d8],
+  [SCHEMA_HASH_4DB0FE41, schema4db0fe41],
 ];
 const SUPPORTED_SCHEMA_HASHES = BUNDLED_SCHEMAS.map(([hash]) => hash);
 
@@ -98,7 +104,7 @@ class CompiledSchema {
   }
 
   /**
-   * True for v3 schemas (e.g. `ecf78707`) that replace legacy `FixedTaxiNavigationPoint`
+   * True for v3 schemas (e.g. `ecf78707`+) that replace legacy `FixedTaxiNavigationPoint`
    * with typed `StandNavigationPoint`, `PushbackNavigationPoint`,
    * `RunwayEntryNavigationPoint`, and `RunwayExitNavigationPoint` entities.
    */
@@ -107,6 +113,96 @@ class CompiledSchema {
       this.hasType('ContextCross.Models.StandNavigationPoint') &&
       this.hasType('ContextCross.Models.PushbackNavigationPoint')
     );
+  }
+
+  /**
+   * True for schemas (`48e724d8`+) that rename `StaticItems` / `*StaticItem` to
+   * `EntityDefinitions` / `*Definition` (`FlightPlanDefinition`, `PhysicalRunwayDefinition`, etc.).
+   */
+  usesEntityDefinitions() {
+    return this.hasMember('ContextCross.Saves.StaticField', 'EntityDefinitions');
+  }
+
+  /**
+   * True for schemas (`4db0fe41`+) that merge `PKStaticEntities` and `NonPKStaticEntities`
+   * into a single `StaticEntities` dictionary on `StaticField`.
+   */
+  usesMergedStaticEntities() {
+    return this.hasMember('ContextCross.Saves.StaticField', 'StaticEntities');
+  }
+
+  /**
+   * True for schemas (`4db0fe41`+) where `TaxiwayNode.Position`, `TaxiwaySegment.Nodes`,
+   * `AirwaySegment.Nodes`, and `Area.NodePositions` are plain values/lists instead of `R3.ReactiveProperty`.
+   */
+  usesUnwrappedStaticGeometry() {
+    return this.hasMember('ContextCross.Models.TaxiwayNode', 'Position');
+  }
+
+  /**
+   * True for schemas (`48e724d8`+) where `LevelConfig` uses PascalCase (`AirportIcao`,
+   * `BaseTime`, `EndTime`, `IsSurfaceRadarTrafficHidden`, `TutorialScenario`) and
+   * `LevelMetaData.BaseTime` was removed.
+   */
+  usesPascalLevelConfig() {
+    return this.hasMember('ContextCross.Saves.LevelConfig', 'BaseTime');
+  }
+
+  /**
+   * True for schemas (`4db0fe41`+) where `FlightPlanDefinition` references an
+   * `AircraftSpecification` object (`Specification`) instead of a plain `AircraftType` string.
+   */
+  usesFlightPlanSpecification() {
+    return this.hasMember('ContextCross.Models.FlightPlanDefinition', 'Specification');
+  }
+
+  /**
+   * Name of the primary static entities dictionary on `StaticField`
+   * (`"StaticEntities"` in `4db0fe41`+, `"PKStaticEntities"` in older v3 schemas).
+   */
+  getStaticEntitiesFieldName() {
+    return this.usesMergedStaticEntities() ? 'StaticEntities' : 'PKStaticEntities';
+  }
+
+  /**
+   * Name of the definitions/items dictionary on `StaticField`
+   * (`"EntityDefinitions"` in `48e724d8`+, `"StaticItems"` in older v3 schemas).
+   */
+  getEntityDefinitionsFieldName() {
+    return this.usesEntityDefinitions() ? 'EntityDefinitions' : 'StaticItems';
+  }
+
+  /**
+   * Concrete type name of static flight plan entries.
+   */
+  getFlightPlanStaticTypeName() {
+    return this.usesEntityDefinitions()
+      ? 'ContextCross.Models.FlightPlanDefinition'
+      : 'ContextCross.Models.FlightPlanStaticItem';
+  }
+
+  /**
+   * Concrete type name of static physical runway entries.
+   */
+  getPhysicalRunwayStaticTypeName() {
+    return this.usesEntityDefinitions()
+      ? 'ContextCross.Models.PhysicalRunwayDefinition'
+      : 'ContextCross.Models.PhysicalRunwayStaticItem';
+  }
+
+  /**
+   * Member name on runtime `FlightPlan` pointing to its static definition/item
+   * (`"Definition"` in `48e724d8`+, `"StaticItem"` in older v3 schemas).
+   */
+  getFlightPlanRefMemberName() {
+    return this.usesEntityDefinitions() ? 'Definition' : 'StaticItem';
+  }
+
+  /**
+   * Member name on static `Runway` pointing to its physical runway definition/item.
+   */
+  getRunwayPhysicalRefMemberName() {
+    return this.usesEntityDefinitions() ? 'PhysicalRunwayDefinition' : 'PhysicalRunwayStaticItem';
   }
 
   /**
@@ -202,6 +298,8 @@ module.exports = {
   SCHEMA_HASH_CA34C2AB,
   SCHEMA_HASH_CDBC147D,
   SCHEMA_HASH_ECF78707,
+  SCHEMA_HASH_48E724D8,
+  SCHEMA_HASH_4DB0FE41,
   SchemaError,
   SchemaValidationError,
   CompiledSchema,

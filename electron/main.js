@@ -534,7 +534,7 @@ async function createWindow() {
   });
   // In dev (npm run dev): Vite dev server at localhost:5173
   // In production: dist/index.html
-  const isDev = !app.isPackaged;
+  const isDev = !app.isPackaged && !process.env.E2E_USER_DATA && process.env.E2E_FORCE_DIST !== '1';
   if (isDev) {
     const { createServer } = require('http');
     // Quick check if Vite dev server is running
@@ -594,7 +594,7 @@ function openGroundMapWindow(airportIcao, gameRoot) {
   const key = airportIcao;
   const existing = groundMapWindows.get(key);
   if (existing && !existing.isDestroyed()) { existing.focus(); return; }
-  const isDev = !app.isPackaged;
+  const isDev = !app.isPackaged && !process.env.E2E_USER_DATA && process.env.E2E_FORCE_DIST !== '1';
   const win = new BrowserWindow({
     width: 900, height: 800, minWidth: 500, minHeight: 500,
     title: airportIcao + ' Surface Radar',
@@ -614,7 +614,7 @@ function openAirMapWindow(airportIcao, gameRoot) {
   const key = airportIcao;
   const existing = airMapWindows.get(key);
   if (existing && !existing.isDestroyed()) { existing.focus(); return; }
-  const isDev = !app.isPackaged;
+  const isDev = !app.isPackaged && !process.env.E2E_USER_DATA && process.env.E2E_FORCE_DIST !== '1';
   const win = new BrowserWindow({
     width: 900, height: 800, minWidth: 500, minHeight: 500,
     title: airportIcao + ' Approach Radar',
@@ -648,7 +648,7 @@ function openFlightStripsWindow(airportIcao, gameRoot) {
   const key = airportIcao;
   const existing = flightStripsWindows.get(key);
   if (existing && !existing.isDestroyed()) { existing.focus(); return; }
-  const isDev = !app.isPackaged;
+  const isDev = !app.isPackaged && !process.env.E2E_USER_DATA && process.env.E2E_FORCE_DIST !== '1';
   const win = new BrowserWindow({
     width: 1400, height: 600, minWidth: 800, minHeight: 400,
     title: airportIcao + ' Flight Strips',

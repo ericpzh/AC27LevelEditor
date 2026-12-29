@@ -10,7 +10,7 @@
  */
 
 const { TARGET_SCHEMA_HASH, getSchemaForHash } = require('./schema_registry');
-const { dictEntries, indexDocumentGraph, resolveGraphNode } = require('./graph');
+const { dictEntries, indexDocumentGraph, resolveGraphNode, getEntityDefinitionsDict } = require('./graph');
 const {
   validateFlightRunwayTimelineMembership,
   formatRunwayTimelineMembershipIssue,
@@ -31,8 +31,7 @@ class RunwayTimelineMembershipError extends Error {
  * `InitialDeparture` legs if both exist on a single `FlightPlanStaticItem`).
  */
 function extractV3StaticPlansForTimeline(container, schema = null) {
-  const siDict = container?.staticData?.StaticItems;
-  if (!siDict) return [];
+  if (!container?.staticData) return [];
   const effectiveSchema = (schema && typeof schema.getType === 'function')
     ? schema
     : getSchemaForHash(container?.header?.schemaHash || TARGET_SCHEMA_HASH);
@@ -41,6 +40,8 @@ function extractV3StaticPlansForTimeline(container, schema = null) {
     'ContextCross.Saves.StaticField',
     effectiveSchema,
   );
+  const siDict = getEntityDefinitionsDict(container.staticData, g);
+  if (!siDict) return [];
 
   const plans = [];
   for (const [pk, rawVal] of dictEntries(siDict)) {

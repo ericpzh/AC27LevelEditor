@@ -25,6 +25,9 @@ const {
   indexStaticAuthorities,
   resolveGraphNode,
   unwrapReactive,
+  getStaticEntitiesDict,
+  getTaxiwayNodePositionRaw,
+  getSegmentNodesRaw,
 } = require('./graph');
 
 const ISO_DATETIME_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,7}))?(?:Z|[+-]\d{2}:\d{2})?$/;
@@ -493,6 +496,9 @@ function validateV3Container(container) {
   if (h.progressDisplayName !== null && typeof h.progressDisplayName !== 'string') {
     throw new SchemaValidationError('Header', '$.progressDisplayName', 'expected string or null header.progressDisplayName');
   }
+  if (h.isTutorial !== undefined && typeof h.isTutorial !== 'boolean') {
+    throw new SchemaValidationError('Header', '$.isTutorial', 'expected boolean header.isTutorial');
+  }
 
   validateDocument(container.metaData, 'metadata', schema, { documentName: 'MetaData' });
 
@@ -520,23 +526,52 @@ function validateV3Container(container) {
     }
   }
 
-  // Enforce NavigationGraph invariant: TaxiwaySegments must have >= 2 nodes and non-zero consecutive edge lengths
-  const pkDict = resolveGraphNode(container.staticData.PKStaticEntities, staticGraph);
+  // Enforce NavigationGraph & LevelValidation.ValidateStaticFieldKeys invariants
+  const staticDictName = schema.getStaticEntitiesFieldName();
+  const requireStandConstraint = schema.hasMember('ContextCross.Models.Stand', 'Constraint');
+  const requireRunwayLimits = schema.hasMember('ContextCross.Models.Runway', 'LandingLimit');
+  const pkDict = getStaticEntitiesDict(container.staticData, staticGraph);
   if (pkDict) {
     for (const [pk, rawVal] of dictEntries(pkDict)) {
+      if (requireStandConstraint && pk.startsWith('stand:')) {
+        const st = resolveGraphNode(rawVal, staticGraph);
+        if (!st || !resolveGraphNode(st.Constraint, staticGraph)) {
+          throw new SchemaValidationError(
+            'StaticData',
+            `$.${staticDictName}[${JSON.stringify(pk)}].Constraint`,
+            `Stand '${pk}' is missing its constraint`,
+          );
+        }
+      } else if (requireRunwayLimits && pk.startsWith('runway:')) {
+        const rw = resolveGraphNode(rawVal, staticGraph);
+        if (!rw || !resolveGraphNode(rw.LandingLimit, staticGraph)) {
+          throw new SchemaValidationError(
+            'StaticData',
+            `$.${staticDictName}[${JSON.stringify(pk)}].LandingLimit`,
+            `Runway '${pk}' is missing its landing limit`,
+          );
+        }
+        if (!resolveGraphNode(rw.TakeoffLimit, staticGraph)) {
+          throw new SchemaValidationError(
+            'StaticData',
+            `$.${staticDictName}[${JSON.stringify(pk)}].TakeoffLimit`,
+            `Runway '${pk}' is missing its takeoff limit`,
+          );
+        }
+      }
       if (!pk.startsWith('taxiway-segment:')) continue;
       const seg = resolveGraphNode(rawVal, staticGraph);
-      const nodes = (unwrapReactive(seg?.Nodes, staticGraph) || []).map((r) => resolveGraphNode(r, staticGraph));
+      const nodes = getSegmentNodesRaw(seg, staticGraph).map((r) => resolveGraphNode(r, staticGraph));
       if (nodes.length < 2) {
         throw new SchemaValidationError(
           'StaticData',
-          `$.PKStaticEntities[${JSON.stringify(pk)}].Nodes`,
+          `$.${staticDictName}[${JSON.stringify(pk)}].Nodes`,
           'TaxiwaySegment must contain at least 2 nodes',
         );
       }
       for (let ni = 1; ni < nodes.length; ni++) {
-        const pA = unwrapReactive(nodes[ni - 1]?.ReactivePosition, staticGraph);
-        const pB = unwrapReactive(nodes[ni]?.ReactivePosition, staticGraph);
+        const pA = getTaxiwayNodePositionRaw(nodes[ni - 1], staticGraph);
+        const pB = getTaxiwayNodePositionRaw(nodes[ni], staticGraph);
         if (
           Array.isArray(pA) &&
           Array.isArray(pB) &&
@@ -546,7 +581,7 @@ function validateV3Container(container) {
         ) {
           throw new SchemaValidationError(
             'StaticData',
-            `$.PKStaticEntities[${JSON.stringify(pk)}].Nodes.value[${ni}]`,
+            `$.${staticDictName}[${JSON.stringify(pk)}].Nodes[${ni}]`,
             `zero-length TaxiwaySegment edge between "${nodes[ni - 1]?.PK}" and "${nodes[ni]?.PK}"`,
           );
         }

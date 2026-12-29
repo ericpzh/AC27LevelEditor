@@ -854,7 +854,7 @@ function validateFlightObjects(newFlights, existingFlights, constraints, opts = 
           }
         }
         if (trimmedLang && v3Obj.knownChannelConfig) {
-          for (const atcVoice of (v3Obj.sessionAtcVoices || v3Obj.atcVoicesByLang?.[trimmedLang] || [])) {
+          for (const atcVoice of (v3Obj.atcVoicesByLang?.[trimmedLang] || [])) {
             const atcClips = v3Obj.atcCallsigns?.[atcVoice];
             if (!Array.isArray(atcClips) || !atcClips.includes(trimmedCs)) {
               details.push({

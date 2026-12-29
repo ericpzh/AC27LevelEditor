@@ -42,6 +42,8 @@ const {
   SCHEMA_HASH_CA34C2AB,
   SCHEMA_HASH_CDBC147D,
   SCHEMA_HASH_ECF78707,
+  SCHEMA_HASH_48E724D8,
+  SCHEMA_HASH_4DB0FE41,
   SchemaError,
   SchemaValidationError,
   computeSchemaHash,
@@ -70,13 +72,19 @@ describe('GATCARC4 v3 — Schema Registry & Hash Canonicalization', () => {
       SCHEMA_HASH_CA34C2AB,
       SCHEMA_HASH_CDBC147D,
       SCHEMA_HASH_ECF78707,
+      SCHEMA_HASH_48E724D8,
+      SCHEMA_HASH_4DB0FE41,
     ]);
-    expect(LATEST_SCHEMA_HASH).toBe(SCHEMA_HASH_ECF78707);
+    expect(LATEST_SCHEMA_HASH).toBe(SCHEMA_HASH_4DB0FE41);
 
     for (const hash of SUPPORTED_SCHEMA_HASHES) {
       const s = getSchemaForHash(hash);
       expect(computeSchemaHash(s.raw)).toBe(hash);
-      expect(s.isPolymorphicSlot('ContextCross.Saves.Serialization.IPkStaticEntity')).toBe(true);
+      if (s.usesMergedStaticEntities()) {
+        expect(s.isPolymorphicSlot('ContextCross.Saves.Serialization.IStaticEntity')).toBe(true);
+      } else {
+        expect(s.isPolymorphicSlot('ContextCross.Saves.Serialization.IPkStaticEntity')).toBe(true);
+      }
       expect(s.isPolymorphicSlot('ContextCross.Events.AircraftEvent')).toBe(true);
       expect(s.isPolymorphicSlot('ContextCross.Models.Runway+Entry')).toBe(false);
       expect(s.isPolymorphicSlot('ContextCross.Saves.LevelMetaData')).toBe(false);
@@ -84,6 +92,11 @@ describe('GATCARC4 v3 — Schema Registry & Hash Canonicalization', () => {
 
     const legacy = getSchemaForHash(TARGET_SCHEMA_HASH);
     expect(legacy.usesTypedNavigationPoints()).toBe(false);
+    expect(legacy.usesEntityDefinitions()).toBe(false);
+    expect(legacy.usesMergedStaticEntities()).toBe(false);
+    expect(legacy.usesUnwrappedStaticGeometry()).toBe(false);
+    expect(legacy.usesPascalLevelConfig()).toBe(false);
+    expect(legacy.usesFlightPlanSpecification()).toBe(false);
     expect(legacy.hasMember('ContextCross.Aircrafts.Aircraft', 'SelectedTowPosition')).toBe(true);
     expect(legacy.hasMember('ContextCross.Saves.LevelConfig', 'taxiNavigationDataFile')).toBe(true);
 
@@ -93,15 +106,35 @@ describe('GATCARC4 v3 — Schema Registry & Hash Canonicalization', () => {
     expect(mid.hasMember('ContextCross.Models.FixedTaxiNavigationPoint', 'CrossTaxiwayNames')).toBe(false);
     expect(mid.hasMember('ContextCross.Saves.LevelConfig', 'taxiNavigationDataFile')).toBe(false);
 
-    const latest = getSchemaForHash(SCHEMA_HASH_ECF78707);
+    const ecf = getSchemaForHash(SCHEMA_HASH_ECF78707);
+    expect(ecf.usesTypedNavigationPoints()).toBe(true);
+    expect(ecf.usesEntityDefinitions()).toBe(false);
+    expect(ecf.usesMergedStaticEntities()).toBe(false);
+    expect(ecf.hasType('ContextCross.Models.FixedTaxiNavigationPoint')).toBe(false);
+    expect(ecf.hasType('ContextCross.Models.StandNavigationPoint')).toBe(true);
+    expect(ecf.hasType('ContextCross.Models.PushbackNavigationPoint')).toBe(true);
+    expect(ecf.hasType('ContextCross.Models.RunwayEntryNavigationPoint')).toBe(true);
+    expect(ecf.hasType('ContextCross.Models.RunwayExitNavigationPoint')).toBe(true);
+    expect(ecf.hasMember('ContextCross.Aircrafts.Aircraft', 'SelectedTowPosition')).toBe(false);
+    expect(ecf.hasMember('ContextCross.Saves.LevelConfig', 'taxiNavigationDataFile')).toBe(false);
+
+    const defsMid = getSchemaForHash(SCHEMA_HASH_48E724D8);
+    expect(defsMid.usesTypedNavigationPoints()).toBe(true);
+    expect(defsMid.usesEntityDefinitions()).toBe(true);
+    expect(defsMid.usesMergedStaticEntities()).toBe(false);
+    expect(defsMid.usesUnwrappedStaticGeometry()).toBe(false);
+    expect(defsMid.usesPascalLevelConfig()).toBe(true);
+    expect(defsMid.usesFlightPlanSpecification()).toBe(false);
+
+    const latest = getSchemaForHash(SCHEMA_HASH_4DB0FE41);
     expect(latest.usesTypedNavigationPoints()).toBe(true);
-    expect(latest.hasType('ContextCross.Models.FixedTaxiNavigationPoint')).toBe(false);
-    expect(latest.hasType('ContextCross.Models.StandNavigationPoint')).toBe(true);
-    expect(latest.hasType('ContextCross.Models.PushbackNavigationPoint')).toBe(true);
-    expect(latest.hasType('ContextCross.Models.RunwayEntryNavigationPoint')).toBe(true);
-    expect(latest.hasType('ContextCross.Models.RunwayExitNavigationPoint')).toBe(true);
-    expect(latest.hasMember('ContextCross.Aircrafts.Aircraft', 'SelectedTowPosition')).toBe(false);
-    expect(latest.hasMember('ContextCross.Saves.LevelConfig', 'taxiNavigationDataFile')).toBe(false);
+    expect(latest.usesEntityDefinitions()).toBe(true);
+    expect(latest.usesMergedStaticEntities()).toBe(true);
+    expect(latest.usesUnwrappedStaticGeometry()).toBe(true);
+    expect(latest.usesPascalLevelConfig()).toBe(true);
+    expect(latest.usesFlightPlanSpecification()).toBe(true);
+    expect(latest.getStaticEntitiesFieldName()).toBe('StaticEntities');
+    expect(latest.getEntityDefinitionsFieldName()).toBe('EntityDefinitions');
   });
 
   it('rejects missing or unsupported schema hashes with SchemaError', () => {

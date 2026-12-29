@@ -26,6 +26,12 @@ const {
   resolveGraphNode,
   unwrapReactive,
   unwrapTypedArray,
+  getStaticEntitiesDict,
+  getEntityDefinitionsDict,
+  getTaxiwayNodePositionRaw,
+  getSegmentNodesRaw,
+  getAreaNodePositionsRaw,
+  getStaticAreasRaw,
 } = require('./graph');
 
 // ─── Graph cache per container ──────────────────────────────────
@@ -88,24 +94,33 @@ function readConfig(container) {
   const offset = Array.isArray(cfg.offset) && cfg.offset.length >= 2
     ? { x: decodeQ32(cfg.offset[0]), y: decodeQ32(cfg.offset[1]) }
     : { x: 0, y: 0 };
+  const startTime = cfg.startTime || (cfg.BaseTime ? isoToEditorTime(cfg.BaseTime) : null);
+  const endTime = cfg.endTime || (cfg.EndTime ? isoToEditorTime(cfg.EndTime) : null);
   return {
-    name: cfg.name || '',
+    name: cfg.name || container?.metaData?.Guid || container?.header?.levelGuid || '',
     prototypeName: cfg.prototypeName || '',
-    startTime: cfg.startTime || null,
-    endTime: cfg.endTime || null,
+    airportIcao: cfg.AirportIcao || container?.header?.airportIcao || '',
+    startTime: startTime || null,
+    endTime: endTime || null,
     flightScheduleFile: cfg.flightScheduleFile || '',
     runwayTimelineFile: cfg.runwayTimelineFile || '',
-    channelFile: cfg.channelFile || '',
+    channelFile: cfg.channelFile || cfg.ChannelFile || '',
     geoDataFile: cfg.geoDataFile || 'geo_data',
     visualGeoDataFile: cfg.visualGeoDataFile || '',
     taxiNavigationDataFile: cfg.taxiNavigationDataFile || '',
     generatedTaxiNavigationDataFile: cfg.generatedTaxiNavigationDataFile || '',
     radioAudioClipNamesFileEN: cfg.radioAudioClipNamesFileEN || '',
     radioAudioClipNamesFileZH: cfg.radioAudioClipNamesFileZH || '',
-    radioTemplateFileEN: cfg.radioTemplateFileEN || '',
-    radioTemplateFileZH: cfg.radioTemplateFileZH || '',
-    isSurfaceRadarTrafficHidden: !!cfg.isSurfaceRadarTrafficHidden,
-    tutorialScenario: Number(cfg.tutorialScenario || 0),
+    radioTemplateFileEN: cfg.radioTemplateFileEN || cfg.RadioTemplateFileEN || '',
+    radioTemplateFileZH: cfg.radioTemplateFileZH || cfg.RadioTemplateFileZH || '',
+    isSurfaceRadarTrafficHidden: Boolean(
+      cfg.isSurfaceRadarTrafficHidden !== undefined
+        ? cfg.isSurfaceRadarTrafficHidden
+        : cfg.IsSurfaceRadarTrafficHidden,
+    ),
+    tutorialScenario: Number(
+      cfg.tutorialScenario !== undefined ? cfg.tutorialScenario : (cfg.TutorialScenario || 0),
+    ),
     usePercentOffset: !!cfg.usePercentOffset,
     offset,
     offsetDistance: cfg.offsetDistance != null ? decodeQ32(cfg.offsetDistance) : 0,
@@ -145,7 +160,7 @@ function readCurrentDateTime(container) {
     }
   }
 
-  const baseIso = container?.metaData?.BaseTime;
+  const baseIso = container?.metaData?.BaseTime || container?.metaData?.Config?.BaseTime;
   if (typeof baseIso === 'string') {
     const parsed = parseIsoWallClock(baseIso);
     if (parsed && !parsed.isUnset) {
@@ -203,9 +218,9 @@ function readSceneryMaps(container) {
   const runwayGuidToName = {};
   const standGuidToId = {};
 
-  const pkDict = container?.staticData?.PKStaticEntities;
-  if (!pkDict) return { runwayNameToGuid, standIdToGuid, runwayGuidToName, standGuidToId };
   const g = getStaticGraph(container);
+  const pkDict = getStaticEntitiesDict(container?.staticData, g);
+  if (!pkDict) return { runwayNameToGuid, standIdToGuid, runwayGuidToName, standGuidToId };
 
   for (const [pk, rawVal] of dictEntries(pkDict)) {
     const val = resolveGraphNode(rawVal, g);
@@ -230,9 +245,11 @@ function readSceneryMaps(container) {
 
 function _flightFromV3StaticItem(pk, item, g) {
   if (!item || typeof item !== 'object') return null;
+  const specObj = item.Specification ? resolveGraphNode(item.Specification, g) : null;
+  const aircraftType = item.AircraftType || specObj?.AircraftType || '';
   const f = {
     _Registration: item.Registration || '',
-    AircraftType: item.AircraftType || '',
+    AircraftType: aircraftType,
     AirlineName: item.AirlineName || '',
     Voice: item.Voice || '',
     Language: item.Language || '',
@@ -278,8 +295,8 @@ function _flightFromV3StaticItem(pk, item, g) {
 function readFlights(container, filePath = null) {
   const sceneryMaps = readSceneryMaps(container);
   const flights = [];
-  const siDict = container?.staticData?.StaticItems;
   const g = getStaticGraph(container);
+  const siDict = getEntityDefinitionsDict(container?.staticData, g);
 
   if (siDict) {
     for (const [pk, rawVal] of dictEntries(siDict)) {
@@ -385,8 +402,9 @@ function readTimelines(container) {
 
 function _resolveRunwayPhysicalName(rwObj, g) {
   if (!rwObj || typeof rwObj !== 'object') return null;
-  if (rwObj.PhysicalRunwayStaticItem) {
-    const physObj = resolveGraphNode(rwObj.PhysicalRunwayStaticItem, g);
+  const physRef = rwObj.PhysicalRunwayDefinition || rwObj.PhysicalRunwayStaticItem;
+  if (physRef) {
+    const physObj = resolveGraphNode(physRef, g);
     if (physObj && typeof physObj.PhysicalName === 'string' && physObj.PhysicalName) {
       return physObj.PhysicalName;
     }
@@ -401,7 +419,7 @@ function _resolveTaxiwayNodePos(nodeRef, g) {
   if (!nodeRef) return null;
   const node = resolveGraphNode(nodeRef, g);
   if (!node || typeof node !== 'object') return null;
-  const posTuple = unwrapReactive(node.ReactivePosition, g);
+  const posTuple = getTaxiwayNodePositionRaw(node, g);
   if (!Array.isArray(posTuple) || posTuple.length < 3) return null;
   return decodePosition3ToGu(posTuple);
 }
@@ -415,9 +433,9 @@ function _resolveAirwayNodeObj(nodeRef, g) {
 }
 
 function readRunwayPairs(container) {
-  const pkDict = container?.staticData?.PKStaticEntities;
-  if (!pkDict) return [];
   const g = getStaticGraph(container);
+  const pkDict = getStaticEntitiesDict(container?.staticData, g);
+  if (!pkDict) return [];
   const groups = new Map();
 
   for (const [pk, rawVal] of dictEntries(pkDict)) {
@@ -452,9 +470,9 @@ function readRunwayPairs(container) {
 
 function readStandPositions(container) {
   const result = {};
-  const pkDict = container?.staticData?.PKStaticEntities;
-  if (!pkDict) return result;
   const g = getStaticGraph(container);
+  const pkDict = getStaticEntitiesDict(container?.staticData, g);
+  if (!pkDict) return result;
 
   for (const [pk, rawVal] of dictEntries(pkDict)) {
     if (!pk.startsWith('stand:')) continue;
@@ -489,16 +507,14 @@ function readStandPositions(container) {
 
 function readAreas(container) {
   const result = {};
-  const npk = container?.staticData?.NonPKStaticEntities;
-  if (!Array.isArray(npk)) return result;
   const g = getStaticGraph(container);
+  const areas = getStaticAreasRaw(container?.staticData, g);
 
-  for (const rawEntry of npk) {
-    const entry = resolveGraphNode(rawEntry, g);
-    if (!entry || entry.$type !== 'ContextCross.Models.Area') continue;
+  for (const entry of areas) {
+    if (!entry) continue;
     const areaType = Number(entry.AreaType);
     if (!Number.isFinite(areaType)) continue;
-    const rawPts = unwrapReactive(entry.NodePositions, g);
+    const rawPts = getAreaNodePositionsRaw(entry, g);
     if (!Array.isArray(rawPts)) continue;
     const points = [];
     for (const pt of rawPts) {
@@ -521,9 +537,9 @@ function readAreas(container) {
 
 function readRunwayThresholds(container) {
   const result = {};
-  const pkDict = container?.staticData?.PKStaticEntities;
-  if (!pkDict) return result;
   const g = getStaticGraph(container);
+  const pkDict = getStaticEntitiesDict(container?.staticData, g);
+  if (!pkDict) return result;
 
   for (const [pk, rawVal] of dictEntries(pkDict)) {
     if (!pk.startsWith('runway:')) continue;
@@ -549,9 +565,9 @@ function readRunwayThresholds(container) {
 
 function readTaxiwayPaths(container) {
   const paths = [];
-  const pkDict = container?.staticData?.PKStaticEntities;
-  if (!pkDict) return { paths };
   const g = getStaticGraph(container);
+  const pkDict = getStaticEntitiesDict(container?.staticData, g);
+  if (!pkDict) return { paths };
 
   const standNodes = new Set();
   for (const [pk, rawVal] of dictEntries(pkDict)) {
@@ -570,7 +586,7 @@ function readTaxiwayPaths(container) {
     if (!seg) continue;
     const name = seg.Name || '';
     const flags = seg.Flags != null ? Number(seg.Flags) : 1;
-    const nodeRefs = unwrapReactive(seg.Nodes, g);
+    const nodeRefs = getSegmentNodesRaw(seg, g);
     if (!Array.isArray(nodeRefs) || nodeRefs.length < 2) continue;
 
     const segPoints = [];
@@ -579,7 +595,7 @@ function readTaxiwayPaths(container) {
       const nodeObj = resolveGraphNode(nRef, g);
       if (!nodeObj) continue;
       if (standNodes.has(nodeObj)) isStandAccess = true;
-      const posTuple = unwrapReactive(nodeObj.ReactivePosition, g);
+      const posTuple = getTaxiwayNodePositionRaw(nodeObj, g);
       if (Array.isArray(posTuple) && posTuple.length >= 3) {
         const gu = decodePosition3ToGu(posTuple);
         segPoints.push({ x: gu.x, z: gu.z });
@@ -602,9 +618,9 @@ function readTaxiwayPaths(container) {
 
 function _iterRunways(container) {
   const out = [];
-  const pkDict = container?.staticData?.PKStaticEntities;
-  if (!pkDict) return out;
   const g = getStaticGraph(container);
+  const pkDict = getStaticEntitiesDict(container?.staticData, g);
+  if (!pkDict) return out;
   for (const [pk, rawVal] of dictEntries(pkDict)) {
     if (!pk.startsWith('runway:')) continue;
     const rw = resolveGraphNode(rawVal, g);
@@ -808,9 +824,9 @@ function resolveApproachProcedureData(container, runwayName, hintPosition) {
 
 function readAirwayFixes(container) {
   const out = [];
-  const pkDict = container?.staticData?.PKStaticEntities;
-  if (!pkDict) return out;
   const g = getStaticGraph(container);
+  const pkDict = getStaticEntitiesDict(container?.staticData, g);
+  if (!pkDict) return out;
   for (const [pk, rawVal] of dictEntries(pkDict)) {
     if (!pk.startsWith('airway-node:')) continue;
     const node = resolveGraphNode(rawVal, g);
@@ -834,8 +850,8 @@ function readAirwayFixes(container) {
 function readApproachEntries(container, fileLabel = '') {
   const entries = [];
   if (!Array.isArray(container.frames) || container.frames.length === 0) return entries;
-  const siDict = container?.staticData?.StaticItems || {};
   const sg = getStaticGraph(container);
+  const siDict = getEntityDefinitionsDict(container?.staticData, sg) || {};
 
   const fpStaticByPk = new Map();
   for (const [pk, rawVal] of dictEntries(siDict)) {
@@ -879,7 +895,7 @@ function readApproachEntries(container, fileLabel = '') {
         _file: fileLabel,
         aircraftGuid: rk,
         registration: reg,
-        aircraftType: fpStatic?.AircraftType || '',
+        aircraftType: fpStatic?.AircraftType || resolveGraphNode(fpStatic?.Specification, sg)?.AircraftType || '',
         route,
         runway,
         landingTimeTicks,
@@ -902,9 +918,9 @@ function readTaxiwayOsmPool(container) {
   const nodePool = new Set();
   const segPool = new Set();
   const segEntries = [];
-  const pkDict = container?.staticData?.PKStaticEntities;
+  const g = getStaticGraph(container);
+  const pkDict = getStaticEntitiesDict(container?.staticData, g);
   if (pkDict) {
-    const g = getStaticGraph(container);
     for (const [pk, rawVal] of dictEntries(pkDict)) {
       if (pk.startsWith('taxiway-node:')) {
         const n = resolveGraphNode(rawVal, g);
@@ -932,9 +948,9 @@ function readAirwayOsmPool(container) {
   const nodePool = new Set();
   const segPool = new Set();
   const segEntries = [];
-  const pkDict = container?.staticData?.PKStaticEntities;
+  const g = getStaticGraph(container);
+  const pkDict = getStaticEntitiesDict(container?.staticData, g);
   if (pkDict) {
-    const g = getStaticGraph(container);
     for (const [pk, rawVal] of dictEntries(pkDict)) {
       if (pk.startsWith('airway-node:')) {
         const n = resolveGraphNode(rawVal, g);
@@ -962,16 +978,16 @@ function buildTaxiwayModel(container) {
   const nodes = new Map();
   const osmByObj = new Map();
   const segments = [];
-  const pkDict = container?.staticData?.PKStaticEntities;
-  if (!pkDict) return { nodes, segments };
   const g = getStaticGraph(container);
+  const pkDict = getStaticEntitiesDict(container?.staticData, g);
+  if (!pkDict) return { nodes, segments };
 
   for (const [pk, rawVal] of dictEntries(pkDict)) {
     if (!pk.startsWith('taxiway-node:')) continue;
     const node = resolveGraphNode(rawVal, g);
     if (!node || node.OsmId == null) continue;
     const osm = Number(node.OsmId);
-    const posTuple = unwrapReactive(node.ReactivePosition, g);
+    const posTuple = getTaxiwayNodePositionRaw(node, g);
     if (Array.isArray(posTuple) && posTuple.length >= 3) {
       const gu = decodePosition3ToGu(posTuple);
       nodes.set(osm, { x: gu.x, z: gu.z });
@@ -984,7 +1000,7 @@ function buildTaxiwayModel(container) {
     const seg = resolveGraphNode(rawVal, g);
     if (!seg || seg.OsmId == null) continue;
     const osm = Number(seg.OsmId);
-    const nodeRefs = unwrapReactive(seg.Nodes, g);
+    const nodeRefs = getSegmentNodesRaw(seg, g);
     if (!Array.isArray(nodeRefs)) continue;
     const nodeOsms = [];
     for (const nRef of nodeRefs) {
@@ -1066,9 +1082,8 @@ function readSceneryGraph(container) {
     deletedAirwayPks: [],
   };
 
-  const pkDict = container?.staticData?.PKStaticEntities;
-  const npkList = container?.staticData?.NonPKStaticEntities;
   const g = getStaticGraph(container);
+  const pkDict = getStaticEntitiesDict(container?.staticData, g);
   const nodeObjToIdx = new Map();
 
   const ensureNodeFromRef = (ref) => {
@@ -1076,7 +1091,7 @@ function readSceneryGraph(container) {
     const obj = resolveGraphNode(ref, g);
     if (!obj) return null;
     if (nodeObjToIdx.has(obj)) return nodeObjToIdx.get(obj);
-    const posTuple = unwrapReactive(obj.ReactivePosition, g);
+    const posTuple = getTaxiwayNodePositionRaw(obj, g);
     if (!Array.isArray(posTuple) || posTuple.length < 3) return null;
     const pos = decodePosition3ToGu(posTuple);
     const key = coordKey(pos.x, pos.z);
@@ -1102,7 +1117,7 @@ function readSceneryGraph(container) {
       if (!pk.startsWith('taxiway-node:')) continue;
       const obj = resolveGraphNode(rawVal, g);
       if (!obj) continue;
-      const posTuple = unwrapReactive(obj.ReactivePosition, g);
+      const posTuple = getTaxiwayNodePositionRaw(obj, g);
       if (!Array.isArray(posTuple) || posTuple.length < 3) continue;
       const pos = decodePosition3ToGu(posTuple);
       const key = coordKey(pos.x, pos.z);
@@ -1126,7 +1141,7 @@ function readSceneryGraph(container) {
       if (!pk.startsWith('taxiway-segment:')) continue;
       const seg = resolveGraphNode(rawVal, g);
       if (!seg) continue;
-      const nodeRefs = unwrapReactive(seg.Nodes, g);
+      const nodeRefs = getSegmentNodesRaw(seg, g);
       if (!Array.isArray(nodeRefs) || nodeRefs.length < 2) continue;
       const nodeIdxs = [];
       for (const nRef of nodeRefs) {
@@ -1291,32 +1306,31 @@ function readSceneryGraph(container) {
     }
   }
 
-  // 5. NonPK areas
-  if (Array.isArray(npkList)) {
-    for (let i = 0; i < npkList.length; i++) {
-      const area = resolveGraphNode(npkList[i], g);
-      if (!area || area.$type !== 'ContextCross.Models.Area') continue;
-      const areaType = area.AreaType != null ? Number(area.AreaType) : null;
-      const rawPts = unwrapReactive(area.NodePositions, g);
-      if (areaType == null || !Array.isArray(rawPts)) continue;
-      const points = [];
-      for (const pt of rawPts) {
-        if (Array.isArray(pt) && pt.length >= 3) {
-          const gu = decodePosition3ToGu(pt);
-          points.push({ x: gu.x, z: gu.z });
-        }
+  // 5. Areas (AreaCollection in StaticEntities or legacy NonPKStaticEntities)
+  const areasList = getStaticAreasRaw(container?.staticData, g);
+  for (let i = 0; i < areasList.length; i++) {
+    const area = areasList[i];
+    if (!area) continue;
+    const areaType = area.AreaType != null ? Number(area.AreaType) : null;
+    const rawPts = getAreaNodePositionsRaw(area, g);
+    if (areaType == null || !Array.isArray(rawPts)) continue;
+    const points = [];
+    for (const pt of rawPts) {
+      if (Array.isArray(pt) && pt.length >= 3) {
+        const gu = decodePosition3ToGu(pt);
+        points.push({ x: gu.x, z: gu.z });
       }
-      if (points.length >= 3) {
-        const origId = area.$id != null ? parseInt(String(area.$id), 10) : (i + 1);
-        graph.areas.push({
-          areaType,
-          points,
-          owner: null,
-          _origId: origId,
-          _v3AreaSlotIdx: i,
-        });
-        meta.areaOrigId.push(origId);
-      }
+    }
+    if (points.length >= 3) {
+      const origId = area.$id != null ? parseInt(String(area.$id), 10) : (i + 1);
+      graph.areas.push({
+        areaType,
+        points,
+        owner: null,
+        _origId: origId,
+        _v3AreaSlotIdx: i,
+      });
+      meta.areaOrigId.push(origId);
     }
   }
 

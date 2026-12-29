@@ -57,6 +57,7 @@ const {
   indexDocumentGraph,
   resolveGraphNode,
   unwrapReactive,
+  getEntityDefinitionsDict,
 } = require('../../src/acl/v3/graph');
 const { parseIsoWallClock, UNSET_DATETIME_ISO } = require('../../src/acl/v3/q32');
 const { formatRunwayTimelineMembershipIssue } = require('../../src/acl/runway_timeline_membership');
@@ -278,14 +279,14 @@ function analyzeV3(bufOrContainer, opts = {}) {
 
   const cfg = container.metaData && container.metaData.Config;
   const config = {
-    startSec: cfg && cfg.startTime ? timeStrToSec(cfg.startTime) : null,
-    endSec: cfg && cfg.endTime ? timeStrToSec(cfg.endTime) : null,
+    startSec: cfg && cfg.startTime ? timeStrToSec(cfg.startTime) : (cfg && cfg.BaseTime ? isoToSecOrNull(cfg.BaseTime) : null),
+    endSec: cfg && cfg.endTime ? timeStrToSec(cfg.endTime) : (cfg && cfg.EndTime ? isoToSecOrNull(cfg.EndTime) : null),
   };
 
   const planKeys = new Map();
   const doc0Plans = [];
   const sIdx = indexDocumentGraph(container.staticData, schema.roots.static, schema);
-  const siDict = resolveGraphNode(container.staticData && container.staticData.StaticItems, sIdx);
+  const siDict = getEntityDefinitionsDict(container.staticData, sIdx);
   if (siDict) {
     for (const [k, rawVal] of dictEntries(siDict)) {
       if (!k.startsWith('flight-plan:')) continue;
@@ -335,7 +336,7 @@ function analyzeV3(bufOrContainer, opts = {}) {
         const acNode = resolveGraphNode(dockRaw, rIdx);
         if (!acNode) continue;
         const fpNode = resolveGraphNode(acNode._flightPlan, rIdx);
-        const siRef = fpNode && fpNode.StaticItem && fpNode.StaticItem.$ref;
+        const siRef = fpNode && ((fpNode.Definition && fpNode.Definition.$ref) || (fpNode.StaticItem && fpNode.StaticItem.$ref));
         const m = typeof siRef === 'string' ? siRef.match(/flight-plan:(.+)$/) : null;
         const reg = m ? m[1] : null;
         if (!reg) continue;

@@ -28,6 +28,8 @@ const {
   indexDocumentGraph,
   resolveGraphNode,
   unwrapTypedArray,
+  getStaticEntitiesDict,
+  getEntityDefinitionsDict,
 } = require('./graph');
 
 const COORD_EPS_GU = 1e-6;
@@ -80,7 +82,7 @@ function inspectV3RunwayApproachSupport(staticData, schema = null) {
   const runways = new Map(); // exactName -> info
   const runwaysByNorm = new Map(); // normalizedName -> info
 
-  if (!staticData || !staticData.PKStaticEntities) {
+  if (!staticData || (!staticData.StaticEntities && !staticData.PKStaticEntities)) {
     return {
       runways,
       runwaysByNorm,
@@ -97,8 +99,12 @@ function inspectV3RunwayApproachSupport(staticData, schema = null) {
     'ContextCross.Saves.StaticField',
     resolvedSchema,
   );
+  const pkDict = getStaticEntitiesDict(staticData, g);
+  if (!pkDict) {
+    return { runways, runwaysByNorm, usableApproachRunways: [], staticGraph: g };
+  }
 
-  for (const [pk, rawVal] of dictEntries(staticData.PKStaticEntities)) {
+  for (const [pk, rawVal] of dictEntries(pkDict)) {
     if (!pk.startsWith('runway:')) continue;
     const rw = resolveGraphNode(rawVal, g);
     if (!rw || typeof rw !== 'object') continue;
@@ -205,7 +211,7 @@ function validateV3ApproachRoutes(staticData, schema = null, opts = {}) {
     effectiveOpts = schema;
   }
   const throwOnError = effectiveOpts?.throwOnError !== false;
-  if (!staticData || !staticData.StaticItems) {
+  if (!staticData || (!staticData.EntityDefinitions && !staticData.StaticItems)) {
     return { ok: true, issues: [], affectedRunways: [], usableApproachRunways: [] };
   }
 
@@ -219,11 +225,15 @@ function validateV3ApproachRoutes(staticData, schema = null, opts = {}) {
     'ContextCross.Saves.StaticField',
     effectiveSchema,
   );
+  const siDict = getEntityDefinitionsDict(staticData, g);
+  if (!siDict) {
+    return { ok: true, issues: [], affectedRunways: [], usableApproachRunways: support.usableApproachRunways };
+  }
 
   const issues = [];
   const byRunway = new Map(); // runway -> { runway, reasons: Set, flights: [] }
 
-  for (const [pk, rawVal] of dictEntries(staticData.StaticItems)) {
+  for (const [pk, rawVal] of dictEntries(siDict)) {
     if (!pk.startsWith('flight-plan:')) continue;
     const item = resolveGraphNode(rawVal, g);
     if (!item || typeof item !== 'object') continue;

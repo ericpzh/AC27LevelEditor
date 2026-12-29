@@ -233,7 +233,7 @@ afterEach(() => {
 it.each([
   ['B-7964', 'ANA1201', 'CN-Captain-Middle-Aged-EN'],
   ['B-6451', 'EPA6383', 'CN-Captain-Young-EN'],
-])('rejects flight %s outside the ZSJN session pool while keeping its captain available', (registration, callSign, voice) => {
+])('accepts flight %s when both captain voice and language-matched ATC voice (Hanser-EN) have clips', (registration, callSign, voice) => {
   const root = makeTmpDir('ac27-zsjn-session-pool-');
   const aclPath = stageLevelCopy(root, 'ZSJN', 'ZSJN_leisure_1.acl', V3_ZSJN_FIXTURE);
   const clipPath = gamePaths.radioClipDurationsPath(root);
@@ -242,18 +242,15 @@ it.each([
     clipIndex.clips[`${name}/${callSign}`] = Object.values(clipIndex.clips)[0];
   }
   fs.writeFileSync(clipPath, JSON.stringify(clipIndex));
-  const originalHash = sha256File(aclPath);
   const audio = loadV3AirportAudio(root, 'ZSJN');
   expect(audio.captainVoices).toContain(voice);
-  expect(audio.v3Audio.allocatableAirlines).not.toContain(callSign.slice(0, 3));
+  expect(audio.v3Audio.allocatableAirlines).toContain(callSign.slice(0, 3));
 
   const handle = openAclFile(aclPath);
   const flights = handle.readFlights().flights;
   flights[0] = { ...flights[0], _Registration: registration, CallSign: callSign, Language: 'en', Voice: voice };
   handle.applyEdits({ flights });
-  expect(() => handle.saveToFile(aclPath, { createBackup: true })).toThrow(/Hanser.*no audio recording/);
-  expect(sha256File(aclPath)).toBe(originalHash);
-  expect(fs.existsSync(`${aclPath}.bak`)).toBe(false);
+  expect(() => handle.saveToFile(aclPath, { createBackup: true })).not.toThrow();
 });
 
 describe('1c. Absent Recording vs Unavailable Metadata & Captain vs ATC Rule', () => {
@@ -426,7 +423,7 @@ describe('1c. Absent Recording vs Unavailable Metadata & Captain vs ATC Rule', (
     });
     const atcFail = zgszCheck.issues.find((i) => i.registration === 'A6-UYY' && i.kind === 'missing_atc_clip');
     expect(atcFail).toBeTruthy();
-    expect(atcFail.missingAtcVoices).toEqual(['Hanser-EN', 'ZGSZ-Female-ATC']);
+    expect(atcFail.missingAtcVoices).toEqual(['Hanser-EN']);
   });
 });
 

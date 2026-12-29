@@ -92,7 +92,13 @@ const require = createRequire(import.meta.url);
 const { readAclText } = require('../../src/acl/gatcarc');
 const { openAclFile } = require('../../src/acl/archive');
 const { getSchemaForHash } = require('../../src/acl/v3/schema_registry');
-const { dictEntries, indexDocumentGraph, resolveGraphNode } = require('../../src/acl/v3/graph');
+const {
+  dictEntries,
+  indexDocumentGraph,
+  resolveGraphNode,
+  getStaticEntitiesDict,
+  getEntityDefinitionsDict,
+} = require('../../src/acl/v3/graph');
 const { applySceneryGraphEdits } = require('../../src/acl/v3/writers_scenery');
 const {
   PushbackValidationError,
@@ -2198,8 +2204,9 @@ export async function FuzzGroundTest(aclFilePath, { window, seed = Date.now(), m
     if (savedHandle.format === 'gatcarc4-v3') {
       const v3Schema = getSchemaForHash(savedHandle.header.schemaHash);
       const stIdx = indexDocumentGraph(savedHandle.container.staticData, v3Schema.roots.static, v3Schema);
-      const pkDict = resolveGraphNode(savedHandle.container.staticData.PKStaticEntities, stIdx);
-      const siDict = resolveGraphNode(savedHandle.container.staticData.StaticItems, stIdx);
+      const pkDict = getStaticEntitiesDict(savedHandle.container.staticData, stIdx);
+      const siDict = getEntityDefinitionsDict(savedHandle.container.staticData, stIdx);
+      const physRefProp = v3Schema.getRunwayPhysicalRefMemberName();
       const physByKey = new Map();
       const physCounts = new Map();
       for (const [k, rawSi] of dictEntries(siDict)) {
@@ -2219,7 +2226,7 @@ export async function FuzzGroundTest(aclFilePath, { window, seed = Date.now(), m
         if (seenRunwayKeys.has(k)) throw new Error(`saved v3 file has duplicate PKStaticEntities runway key: ${k}`);
         seenRunwayKeys.add(k);
         const rwObj = resolveGraphNode(rawV, stIdx);
-        const physObj = resolveGraphNode(rwObj?.PhysicalRunwayStaticItem, stIdx);
+        const physObj = resolveGraphNode(rwObj?.[physRefProp], stIdx);
         const physName = physObj && typeof physObj.PhysicalName === 'string' ? physObj.PhysicalName : '';
         const physKey = physName ? `physical-runway:${physName}` : null;
         if (!physKey || !physCounts.has(physKey) || physByKey.get(physKey) !== physObj) {
@@ -2279,7 +2286,7 @@ export async function FuzzGroundTest(aclFilePath, { window, seed = Date.now(), m
     if (savedHandle.format === 'gatcarc4-v3') {
       const v3Schema = getSchemaForHash(savedHandle.header.schemaHash);
       const stIdx = indexDocumentGraph(savedHandle.container.staticData, v3Schema.roots.static, v3Schema);
-      const pkDict = resolveGraphNode(savedHandle.container.staticData.PKStaticEntities, stIdx);
+      const pkDict = getStaticEntitiesDict(savedHandle.container.staticData, stIdx);
       const sigByOsm = new Map();
       for (const [pk, rawV] of dictEntries(pkDict)) {
         if (!pk.startsWith('taxiway-segment:')) continue;

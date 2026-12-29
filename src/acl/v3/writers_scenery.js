@@ -32,6 +32,11 @@ const {
   resolveGraphNode,
   unwrapReactive,
   unwrapTypedArray,
+  getStaticEntitiesDict,
+  getEntityDefinitionsDict,
+  getTaxiwayNodePositionRaw,
+  getSegmentNodesRaw,
+  getAreaNodePositionsRaw,
   normalizeDocumentGraph,
 } = require('./graph');
 const {
@@ -116,14 +121,14 @@ function encodeUpdatedPosition3(origTuple, nxGu, nzGu) {
 
 function getTaxiwayNodeGu(nodeObj, g) {
   if (!nodeObj) return null;
-  const tuple = unwrapReactive(nodeObj.ReactivePosition, g);
+  const tuple = getTaxiwayNodePositionRaw(nodeObj, g);
   if (!Array.isArray(tuple) || tuple.length < 3) return null;
   return decodePosition3ToGu(tuple);
 }
 
 function getTaxiwayNodeRawTuple(nodeObj, g) {
   if (!nodeObj) return null;
-  const tuple = unwrapReactive(nodeObj.ReactivePosition, g);
+  const tuple = getTaxiwayNodePositionRaw(nodeObj, g);
   return Array.isArray(tuple) && tuple.length >= 3 ? tuple : null;
 }
 
@@ -435,6 +440,8 @@ function reconcileRuntimeFramesForScenery(
 
   const remapEndOrKeep = (s) => (typeof s === 'string' && oldNameToNewName.has(s) ? oldNameToNewName.get(s) : s);
   const remapPhysOrKeep = (s) => (typeof s === 'string' && oldPhysToNewPhys.has(s) ? oldPhysToNewPhys.get(s) : s);
+  const hasPhysRunwayDef = schema.hasMember('ContextCross.Models.PhysicalRunway', 'Definition');
+  const hasJetwayDef = schema.hasMember('ContextCross.Models.Jetway', 'Definition');
 
   for (const frame of container.frames) {
     if (!frame?.runtimeData) continue;
@@ -457,6 +464,9 @@ function reconcileRuntimeFramesForScenery(
           dictDelete(reDict, k);
           if (validPhysKeys.has(newKey) && obj) {
             obj.$type = 'ContextCross.Models.PhysicalRunway';
+            if (hasPhysRunwayDef) {
+              obj.Definition = makePkRef('ContextCross.Models.PhysicalRunwayDefinition', newKey);
+            }
             dictSet(reDict, newKey, obj);
             presentPhysKeys.add(newKey);
           }
@@ -481,6 +491,7 @@ function reconcileRuntimeFramesForScenery(
       if (!presentPhysKeys.has(reqPhysKey)) {
         dictSet(reDict, reqPhysKey, {
           $type: 'ContextCross.Models.PhysicalRunway',
+          ...(hasPhysRunwayDef ? { Definition: makePkRef('ContextCross.Models.PhysicalRunwayDefinition', reqPhysKey) } : {}),
           _latestDepartureRoll: null,
         });
         rtChanged = true;
@@ -492,6 +503,7 @@ function reconcileRuntimeFramesForScenery(
         dictSet(reDict, reqJwKey, {
           $type: 'ContextCross.Models.Jetway',
           AutoUndockFinished: false,
+          ...(hasJetwayDef ? { Definition: makePkRef('ContextCross.Models.JetwayDefinition', reqJwKey) } : {}),
           DockingAircraft: makeReactive(null),
           DockingDoorIndex: makeReactive(-1),
           Progress: makeReactive(0),
@@ -680,18 +692,32 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
 
   const schema = getSchemaForHash(container.header.schemaHash);
   const usesTypedNav = schema.usesTypedNavigationPoints();
+  const usesUnwrapped = schema.usesUnwrappedStaticGeometry();
+  const usesEntityDefs = schema.usesEntityDefinitions();
+  const usesMergedStatic = schema.usesMergedStaticEntities();
+  const physRefProp = schema.getRunwayPhysicalRefMemberName();
+  const physItemType = schema.getPhysicalRunwayStaticTypeName();
+  const jwItemType = usesEntityDefs
+    ? 'ContextCross.Models.JetwayDefinition'
+    : 'ContextCross.Models.JetwayStaticItem';
+  const hasStandConstraint = schema.hasMember('ContextCross.Models.Stand', 'Constraint');
+  const hasRunwayLimits = schema.hasMember('ContextCross.Models.Runway', 'LandingLimit');
   const navHasCrossTaxiway = !usesTypedNav && schema.hasMember('ContextCross.Models.FixedTaxiNavigationPoint', 'CrossTaxiwayNames');
   const navHasDirection = !usesTypedNav && schema.hasMember('ContextCross.Models.FixedTaxiNavigationPoint', 'Direction');
+  const wrapList = (arr) => (usesUnwrapped ? arr : makeReactive(arr));
   const preStaticData = container.staticData;
   const workingStaticData = cloneWireValue(preStaticData);
   const preStaticIdx = indexDocumentGraph(workingStaticData, schema.roots.static, schema);
-  const pkDict = resolveGraphNode(workingStaticData.PKStaticEntities, preStaticIdx);
-  const siDict = resolveGraphNode(workingStaticData.StaticItems, preStaticIdx);
-  const npkList = Array.isArray(workingStaticData.NonPKStaticEntities)
-    ? workingStaticData.NonPKStaticEntities
-    : [];
+  const pkDict = getStaticEntitiesDict(workingStaticData, preStaticIdx);
+  const siDict = getEntityDefinitionsDict(workingStaticData, preStaticIdx);
+  const areaCollObj = usesMergedStatic
+    ? resolveGraphNode(dictGet(pkDict, 'singleton:areas'), preStaticIdx)
+    : null;
+  const npkList = usesMergedStatic
+    ? (Array.isArray(areaCollObj?.Areas) ? areaCollObj.Areas : [])
+    : (Array.isArray(workingStaticData.NonPKStaticEntities) ? workingStaticData.NonPKStaticEntities : []);
   if (!pkDict || !siDict) {
-    throw new Error('applySceneryGraphEdits: StaticData PKStaticEntities / StaticItems missing');
+    throw new Error(`applySceneryGraphEdits: StaticData ${schema.getStaticEntitiesFieldName()} / ${schema.getEntityDefinitionsFieldName()} missing`);
   }
 
   const directlyAffectedStandIdents = new Set();
@@ -936,7 +962,7 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
       const pref = pkPrefix(pk);
 
       if (pref === 'taxiway-segment') {
-        const rawNodes = unwrapReactive(obj.Nodes, preStaticIdx) || [];
+        const rawNodes = getSegmentNodesRaw(obj, preStaticIdx);
         const resolvedNodes = rawNodes.map((r) => resolveGraphNode(r, preStaticIdx)).filter(Boolean);
         let touched = false;
         const nextNodes = [];
@@ -960,7 +986,7 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
               text: `dropped ${pk} — referenced deleted taxiway node(s) with fewer than 2 surviving distinct nodes`,
             });
           } else {
-            obj.Nodes = makeReactive(nextNodes);
+            obj.Nodes = wrapList(nextNodes);
             const headObj = resolveGraphNode(obj.Head, preStaticIdx);
             if (headObj && deadTaxiNodeCoords.has(headObj)) {
               obj.Head = resolveReplacementTaxiNode(headObj) || (obj.Directed ? nextNodes[0] : null);
@@ -1017,7 +1043,7 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
         if (nextTh.length < 2 || nextTh.some((x) => !x) || nextEdge.length < 2 || nextEdge.some((x) => !x) || !nextTd || !nextLp) {
           pkToDelete.add(pk);
           deadRunwayObjs.add(obj);
-          const physObj = resolveGraphNode(obj.PhysicalRunwayStaticItem, preStaticIdx);
+          const physObj = resolveGraphNode(obj[physRefProp], preStaticIdx);
           if (physObj?.PhysicalName) droppedRunwayPhys.add(physObj.PhysicalName);
           refGateDirty = true;
           warn({
@@ -1119,7 +1145,7 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
 
     for (const [pk, obj] of origPkEntries) {
       if (!obj || pkToDelete.has(pk) || pkPrefix(pk) !== 'airway-segment') continue;
-      const rawNodes = unwrapReactive(obj.Nodes, preStaticIdx) || [];
+      const rawNodes = getSegmentNodesRaw(obj, preStaticIdx);
       const resolvedNodes = rawNodes.map((r) => resolveGraphNode(r, preStaticIdx)).filter(Boolean);
       let touched = false;
       const nextNodes = [];
@@ -1143,7 +1169,7 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
             text: `dropped ${pk} — referenced deleted airway node(s) with fewer than 2 surviving nodes`,
           });
         } else {
-          obj.Nodes = makeReactive(nextNodes);
+          obj.Nodes = wrapList(nextNodes);
         }
         refGateDirty = true;
       }
@@ -1412,9 +1438,10 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
   }
 
   // Area patches & deletions
+  const isAreaItem = (obj) => Boolean(obj && (usesMergedStatic || obj.$type === 'ContextCross.Models.Area'));
   const npkDeleteOrigIds = new Set();
   for (const item of origNpkItems) {
-    if (item.obj?.$type === 'ContextCross.Models.Area' && deletedAreaIds.has(item.origId)) {
+    if (isAreaItem(item.obj) && deletedAreaIds.has(item.origId)) {
       npkDeleteOrigIds.add(item.origId);
     }
   }
@@ -1423,7 +1450,7 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
   if (Array.isArray(graph.areas)) {
     const origAreaByOrigId = new Map();
     for (const item of origNpkItems) {
-      if (item.obj?.$type === 'ContextCross.Models.Area') {
+      if (isAreaItem(item.obj)) {
         origAreaByOrigId.set(item.origId, item.obj);
       }
     }
@@ -1435,7 +1462,7 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
       const areaObj = origAreaByOrigId.get(origId);
       const curArea = graph.areas[i];
       if (!areaObj || !curArea || !Array.isArray(curArea.points) || curArea.points.length < 3) continue;
-      const rawPts = unwrapReactive(areaObj.NodePositions, preStaticIdx) || [];
+      const rawPts = getAreaNodePositionsRaw(areaObj, preStaticIdx);
       const curPts = curArea.points;
       let changed = rawPts.length !== curPts.length
         || (curArea.areaType != null && Number(curArea.areaType) !== Number(areaObj.AreaType));
@@ -1540,7 +1567,7 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
   if (!staticDirty) {
     const metaChanged = reconcileMetaDataRunwayTimeline(container, oldNameToNewName, liveRunwayEnds, newRunwayEnds);
     const staticAuth = indexStaticAuthorities(container.staticData, schema);
-    const untouchedSiDict = resolveGraphNode(container.staticData.StaticItems, staticAuth.staticGraph);
+    const untouchedSiDict = getEntityDefinitionsDict(container.staticData, staticAuth.staticGraph);
     const validPhysKeys = new Set(
       dictEntries(untouchedSiDict).map(([k]) => k).filter((k) => k.startsWith('physical-runway:')),
     );
@@ -1588,7 +1615,9 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
       const mv = movedByPk.get(origPk) || movedNodeObjs.get(obj);
       if (mv) {
         const origTuple = getTaxiwayNodeRawTuple(obj, preStaticIdx);
-        obj.ReactivePosition = makeReactive(encodeUpdatedPosition3(origTuple, mv.x, mv.z));
+        const nextPos = encodeUpdatedPosition3(origTuple, mv.x, mv.z);
+        if (usesUnwrapped) obj.Position = nextPos;
+        else obj.ReactivePosition = makeReactive(nextPos);
       }
       if (typeChangedByPk.has(origPk)) obj.Type = typeChangedByPk.get(origPk);
       if (flagsChangedByPk.has(origPk)) obj.Flags = flagsChangedByPk.get(origPk);
@@ -1637,7 +1666,7 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
       if (segDirectedPatch.has(origPk)) {
         const dir = segDirectedPatch.get(origPk);
         obj.Directed = dir;
-        const nodes = unwrapReactive(obj.Nodes, preStaticIdx) || [];
+        const nodes = getSegmentNodesRaw(obj, preStaticIdx);
         const firstNode = nodes.length ? resolveGraphNode(nodes[0], preStaticIdx) : null;
         obj.Head = dir ? (resolveGraphNode(obj.Head, preStaticIdx) || firstNode) : null;
       }
@@ -1647,11 +1676,15 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
         if (info.newName && info.newName !== info.oldName) {
           curPk = `runway:${info.newName}`;
           obj.Name = info.newName;
+          const ll = obj.LandingLimit ? resolveGraphNode(obj.LandingLimit, preStaticIdx) : null;
+          if (ll && typeof ll === 'object') ll.Identifier = info.newName;
+          const tl = obj.TakeoffLimit ? resolveGraphNode(obj.TakeoffLimit, preStaticIdx) : null;
+          if (tl && typeof tl === 'object') tl.Identifier = info.newName;
         }
-        const physObj = resolveGraphNode(obj.PhysicalRunwayStaticItem, preStaticIdx);
+        const physObj = resolveGraphNode(obj[physRefProp], preStaticIdx);
         if (physObj && info.newPhys && info.newPhys !== info.oldPhys) {
           physObj.PhysicalName = info.newPhys;
-          obj.PhysicalRunwayStaticItem = physObj;
+          obj[physRefProp] = physObj;
         }
         if (info.widthChanged && info.newWidth != null) {
           obj.Width = encodeQ32(Number(info.newWidth) * GU_TO_METERS, 'Runway.Width');
@@ -1743,7 +1776,9 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
       Name: n.name != null ? String(n.name) : null,
       OsmId: osm,
       PK: pk,
-      ReactivePosition: makeReactive(encodeGuToPosition3({ x: n.x, y: 0, z: n.z })),
+      ...(usesUnwrapped
+        ? { Position: encodeGuToPosition3({ x: n.x, y: 0, z: n.z }) }
+        : { ReactivePosition: makeReactive(encodeGuToPosition3({ x: n.x, y: 0, z: n.z })) }),
       Type: n.type != null ? Number(n.type) : 0,
     };
     nodeObjByGraphIdx[g] = nodeObj;
@@ -1802,7 +1837,7 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
       IsHidden: isHidden,
       IsUnselectable: isUnselectable,
       Name: oldPhysToNewPhys.get(segName) || oldNameToNewName.get(segName) || segName,
-      Nodes: makeReactive(segNodeObjs),
+      Nodes: wrapList(segNodeObjs),
       OsmId: segOsm,
       PK: tempPk,
     };
@@ -1847,14 +1882,33 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
 
     const standPk = `stand:${ident}`;
     directlyAffectedStandIdents.add(ident);
+    const standParkingType = stand.parkingType != null ? Number(stand.parkingType) : 1;
     const standObj = {
       $type: 'ContextCross.Models.Stand',
+      ...(hasStandConstraint
+        ? {
+            Constraint: {
+              Enabled: true,
+              IsRemote: standParkingType !== 1,
+              SizeLimit: {
+                Identifier: ident,
+                MaxLength: null,
+                MaxSize: 70,
+                MaxWingSpan: null,
+                MinSize: 65,
+              },
+              _preferredAirlines: [],
+              _trafficTypes: [0, 1],
+            },
+          }
+        : {}),
       EgressType: stand.egressType != null ? Number(stand.egressType) : 0,
       Identifier: ident,
       Name: stand.name ? String(stand.name) : ident,
       NosePosition: noseObj,
-      ParkingType: stand.parkingType != null ? Number(stand.parkingType) : 1,
+      ParkingType: standParkingType,
       PushbackLimitPositions: makeTypedArray('ContextCross.Models.TaxiwayNode[]', pbObjs),
+      ...(hasStandConstraint ? { RunwayPreference: null, StopLines: null } : {}),
       TailPosition: tailObj,
     };
     workingPkEntries.push([standPk, standObj]);
@@ -1918,7 +1972,7 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
     if (pType === 1) {
       const jwPk = `jetway:${ident}`;
       newJetwayEntries.push([jwPk, {
-        $type: 'ContextCross.Models.JetwayStaticItem',
+        $type: jwItemType,
         InitialAutoUndockFinished: false,
         InitialProgress: 0,
         InitialStatus: 0,
@@ -1980,7 +2034,9 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
         Name: null,
         OsmId: osm,
         PK: pk,
-        ReactivePosition: makeReactive(encodeGuToPosition3({ x: cx, y: 0, z: cz })),
+        ...(usesUnwrapped
+          ? { Position: encodeGuToPosition3({ x: cx, y: 0, z: cz }) }
+          : { ReactivePosition: makeReactive(encodeGuToPosition3({ x: cx, y: 0, z: cz })) }),
         Type: 1,
       };
       workingPkEntries.push([pk, nObj]);
@@ -2017,12 +2073,20 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
     );
 
     const physItemObj = {
-      $type: 'ContextCross.Models.PhysicalRunwayStaticItem',
+      $type: physItemType,
       PhysicalName: phys,
     };
     newPhysItemsByName.set(phys, physItemObj);
 
     const widthRaw = encodeQ32(widthGu * GU_TO_METERS, 'Runway.Width');
+
+    const makeDefaultSizeLimit = (idStr) => ({
+      Identifier: idStr,
+      MaxLength: null,
+      MaxSize: 70,
+      MaxWingSpan: null,
+      MinSize: 65,
+    });
 
     const buildRunwayDirObj = (dirName, edgeFirst, edgeSecond, thFirst, thSecond, tdNodeObj) => ({
       $type: 'ContextCross.Models.Runway',
@@ -2032,9 +2096,11 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
       Exits: makeTypedArray('ContextCross.Models.Runway+Exit[]', []),
       HoldingAreas: makeHoldingsArr(),
       LabelPositionNode: edgeFirst,
+      ...(hasRunwayLimits ? { LandingLimit: makeDefaultSizeLimit(dirName) } : {}),
       Name: dirName,
-      PhysicalRunwayStaticItem: physItemObj,
+      [physRefProp]: physItemObj,
       Routes: makeTypedArray('ContextCross.Models.Runway+Route[]', []),
+      ...(hasRunwayLimits ? { TakeoffLimit: makeDefaultSizeLimit(dirName) } : {}),
       ThresholdPoints: makeTypedArray('ContextCross.Models.TaxiwayNode[]', [thFirst, thSecond]),
       TouchDownPoint: tdNodeObj,
       Width: widthRaw,
@@ -2091,7 +2157,7 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
     workingPkEntries.push([pk, {
       $type: 'ContextCross.Models.AirwaySegment',
       Name: String(proc.name || ''),
-      Nodes: makeReactive(segAirwayObjs),
+      Nodes: wrapList(segAirwayObjs),
       OsmId: segOsm,
       PK: pk,
     }]);
@@ -2378,15 +2444,15 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
       if (!m || !obj) continue;
       const osmStr = m[1];
       const oldOrd = parseInt(m[2], 10);
-      const rawNodes = unwrapReactive(obj.Nodes, preStaticIdx) || [];
+      const rawNodes = getSegmentNodesRaw(obj, preStaticIdx);
       const resolvedNodes = rawNodes.map((r) => resolveGraphNode(r, preStaticIdx)).filter(Boolean);
       const nodes = [];
       for (const nd of resolvedNodes) {
         if (nodes.length > 0) {
           const prevNd = nodes[nodes.length - 1];
           if (prevNd === nd) continue;
-          const pPrev = unwrapReactive(prevNd.ReactivePosition, preStaticIdx);
-          const pCur = unwrapReactive(nd.ReactivePosition, preStaticIdx);
+          const pPrev = getTaxiwayNodePositionRaw(prevNd, preStaticIdx);
+          const pCur = getTaxiwayNodePositionRaw(nd, preStaticIdx);
           if (
             Array.isArray(pPrev) &&
             Array.isArray(pCur) &&
@@ -2442,7 +2508,7 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
           segObj.Directed = vis.directed;
           segObj.IsHidden = vis.isHidden;
           segObj.IsUnselectable = vis.isUnselectable;
-          segObj.Nodes = makeReactive(orientedNodes);
+          segObj.Nodes = wrapList(orientedNodes);
           if (!vis.directed) {
             segObj.Head = null;
           } else if (!segObj.Head) {
@@ -2465,11 +2531,11 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
     dictSet(pkDict, pk, obj);
   }
 
-  // ─── 9. Rebuild `NonPKStaticEntities` (`Area`s) ──────────────────
+  // ─── 9. Rebuild Areas (`AreaCollection` in `StaticEntities` or `NonPKStaticEntities`) ───
   const nextNpkList = [];
   for (const item of origNpkItems) {
     if (!item.obj) continue;
-    if (item.obj.$type === 'ContextCross.Models.Area') {
+    if (isAreaItem(item.obj)) {
       if (npkDeleteOrigIds.has(item.origId)) continue;
       if (areaPatchByOrigId.has(item.origId)) {
         const { curArea, rawPts } = areaPatchByOrigId.get(item.origId);
@@ -2484,7 +2550,7 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
           return encodeGuToPosition3({ x: pt.x, y: 0, z: pt.z });
         });
         item.obj.AreaType = curArea.areaType != null ? Number(curArea.areaType) : Number(item.obj.AreaType ?? 1);
-        item.obj.NodePositions = makeReactive(nextPts);
+        item.obj.NodePositions = wrapList(nextPts);
       }
     }
     nextNpkList.push(item.obj);
@@ -2498,21 +2564,32 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
     const area = graph.areas[i];
     if (!area || !Array.isArray(area.points) || area.points.length < 3) continue;
     nextNpkList.push({
-      $type: 'ContextCross.Models.Area',
+      ...(usesMergedStatic ? {} : { $type: 'ContextCross.Models.Area' }),
       AreaType: area.areaType != null ? Number(area.areaType) : 1,
-      NodePositions: makeReactive(area.points.map((p) => encodeGuToPosition3({ x: p.x, y: 0, z: p.z }))),
+      NodePositions: wrapList(area.points.map((p) => encodeGuToPosition3({ x: p.x, y: 0, z: p.z }))),
     });
   }
-  workingStaticData.NonPKStaticEntities = nextNpkList;
+  if (usesMergedStatic) {
+    if (areaCollObj) {
+      areaCollObj.Areas = nextNpkList;
+    } else if (nextNpkList.length > 0) {
+      dictSet(pkDict, 'singleton:areas', {
+        $type: 'ContextCross.Models.AreaCollection',
+        Areas: nextNpkList,
+      });
+    }
+  } else {
+    workingStaticData.NonPKStaticEntities = nextNpkList;
+  }
 
-  // ─── 10. Reconcile `StaticData.StaticItems` (`physical-runway:*`, `jetway:*`, `flight-plan:*`) ───
-  // Map every live physical runway name -> exact shared `PhysicalRunwayStaticItem` JS object
+  // ─── 10. Reconcile `StaticData.<StaticItems|EntityDefinitions>` (`physical-runway:*`, `jetway:*`, `flight-plan:*`) ───
+  // Map every live physical runway name -> exact shared `PhysicalRunwayStaticItem|Definition` JS object
   const livePhysItemByName = new Map(newPhysItemsByName);
   for (const [pk, obj] of regroupedPkEntries) {
     if (pkPrefix(pk) !== 'runway' || !obj) continue;
-    const physObj = resolveGraphNode(obj.PhysicalRunwayStaticItem, preStaticIdx);
+    const physObj = resolveGraphNode(obj[physRefProp], preStaticIdx);
     if (physObj && physObj.PhysicalName) {
-      obj.PhysicalRunwayStaticItem = physObj;
+      obj[physRefProp] = physObj;
       livePhysItemByName.set(physObj.PhysicalName, physObj);
     }
   }
@@ -2540,7 +2617,7 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
   }
 
   for (const [physName, physItemObj] of livePhysItemByName) {
-    physItemObj.$type = 'ContextCross.Models.PhysicalRunwayStaticItem';
+    physItemObj.$type = physItemType;
     dictSet(siDict, `physical-runway:${physName}`, physItemObj);
   }
 
@@ -2573,7 +2650,7 @@ function applySceneryGraphEdits(container, editIntent, context = {}) {
   reconcileMetaDataRunwayTimeline(container, oldNameToNewName, liveRunwayEnds, newRunwayEnds);
 
   const postStaticAuth = indexStaticAuthorities(container.staticData, schema);
-  const postSiDict = resolveGraphNode(container.staticData.StaticItems, postStaticAuth.staticGraph);
+  const postSiDict = getEntityDefinitionsDict(container.staticData, postStaticAuth.staticGraph);
   const validPhysKeys = new Set(
     dictEntries(postSiDict).map(([k]) => k).filter((k) => k.startsWith('physical-runway:')),
   );

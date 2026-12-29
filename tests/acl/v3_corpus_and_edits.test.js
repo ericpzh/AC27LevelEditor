@@ -28,7 +28,13 @@ const { validateV3CallsignAllocation } = require('../../src/acl/v3/callsign_vali
 const { validateV3ApproachRoutes } = require('../../src/acl/v3/approach_validation');
 const { validateV3ContainerRunwayTimelineMembership } = require('../../src/acl/v3/runway_timeline_validation');
 const { decodePosition3ToGu } = require('../../src/acl/v3/q32');
-const { indexDocumentGraph, resolveGraphNode, unwrapReactive } = require('../../src/acl/v3/graph');
+const {
+  indexDocumentGraph,
+  resolveGraphNode,
+  unwrapReactive,
+  getStaticEntitiesDict,
+  getTaxiwayNodePositionRaw,
+} = require('../../src/acl/v3/graph');
 const {
   scanGameRoot,
   getFileInfo,
@@ -722,7 +728,7 @@ describe.skipIf(!HAS_INSTALLED_V3_CORPUS)('GATCARC4 v3 — Installed 40-File Gam
 
     // Pick an untouched node to verify exact raw BigInt preservation
     const untouchedNodePk = meta.nodeOrigPk[0];
-    const untouchedRawBefore = h.container.staticData.PKStaticEntities[untouchedNodePk].ReactivePosition.value;
+    const untouchedRawBefore = getTaxiwayNodePositionRaw(getStaticEntitiesDict(h.container.staticData)[untouchedNodePk]);
 
     // Move node[5] slightly
     graph.nodes[5] = { ...graph.nodes[5], x: graph.nodes[5].x + 0.05, z: graph.nodes[5].z - 0.05 };
@@ -814,7 +820,7 @@ describe.skipIf(!HAS_INSTALLED_V3_CORPUS)('GATCARC4 v3 — Installed 40-File Gam
     validateV3Container(reloaded.container);
 
     // Untouched node[0] raw BigInt tuple preserved exactly
-    const untouchedRawAfter = reloaded.container.staticData.PKStaticEntities[untouchedNodePk].ReactivePosition.value;
+    const untouchedRawAfter = getTaxiwayNodePositionRaw(getStaticEntitiesDict(reloaded.container.staticData)[untouchedNodePk]);
     expect(untouchedRawAfter).toEqual(untouchedRawBefore);
 
     const reloadedSg = reloaded.readSceneryGraph();
@@ -952,11 +958,44 @@ describe.skipIf(!HAS_INSTALLED_V3_CORPUS)('GATCARC4 v3 — Installed 40-File Gam
     h.saveToFile(kjfkTmp, { validateCallsignAllocation: false });
 
     const reloaded = openAclFile(kjfkTmp, { validateOnOpen: true });
-    const pkDict = reloaded.container.staticData.PKStaticEntities;
+    const pkDict = getStaticEntitiesDict(reloaded.container.staticData);
     expect(pkDict['taxi-navigation:stand:ECF99']?.$type).toBe('ContextCross.Models.StandNavigationPoint');
     const pbNavKey = Object.keys(pkDict).find((k) => k.startsWith('taxi-navigation:pushback:ECF99:'));
     expect(pbNavKey).toBeTruthy();
     expect(pkDict[pbNavKey]?.$type).toBe('ContextCross.Models.PushbackNavigationPoint');
     expect(reloaded.readConfig().endTime).toBe('08:15:00');
   }, 45000);
+
+  it('edits 0-frame and 1-frame 4db0fe41 runwaychange levels (ZGSZ_runwaychange & KDCA_runwaychange) end-to-end', () => {
+    const tmpDir = makeTmpDir('ac27-v3-runwaychange-');
+    for (const [icao, file, expectedFrames] of [
+      ['ZGSZ', 'ZGSZ_runwaychange.acl', 0],
+      ['KDCA', 'KDCA_runwaychange.acl', 1],
+    ]) {
+      const dst = path.join(tmpDir, file);
+      fs.copyFileSync(levelPath(icao, file), dst);
+      const h = openAclFile(dst, { validateOnOpen: true });
+      expect(h.container.frames.length).toBe(expectedFrames);
+      const tlBefore = h.readTimelines();
+      expect(tlBefore.runwayTimeline.timeline.length).toBeGreaterThan(0);
+
+      const flightsBefore = h.readFlights(dst).flights;
+      expect(flightsBefore.length).toBeGreaterThan(0);
+      expect(flightsBefore[0].AircraftType).toBeTruthy();
+
+      // Edit config EndTime + RunwayTimeline + flights and verify schema validation & reload
+      h.applyEdits({
+        config: { endTime: '23:55:00' },
+        flights: flightsBefore.slice(1),
+        filePath: dst,
+      });
+      h.saveToFile(dst, { validateCallsignAllocation: false });
+
+      const reloaded = openAclFile(dst, { validateOnOpen: true });
+      expect(reloaded.container.frames.length).toBe(expectedFrames);
+      expect(reloaded.readConfig().endTime).toBe('23:55:00');
+      expect(reloaded.readFlights(dst).flights.length).toBe(flightsBefore.length - 1);
+      expect(reloaded.readTimelines().runwayTimeline).toEqual(tlBefore.runwayTimeline);
+    }
+  }, 30000);
 });

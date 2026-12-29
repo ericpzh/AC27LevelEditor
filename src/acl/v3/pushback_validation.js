@@ -31,6 +31,10 @@ const {
   resolveGraphNode,
   unwrapReactive,
   unwrapTypedArray,
+  getStaticEntitiesDict,
+  getEntityDefinitionsDict,
+  getTaxiwayNodePositionRaw,
+  getSegmentNodesRaw,
 } = require('./graph');
 const { decodeQ32 } = require('./q32');
 
@@ -242,8 +246,8 @@ function standPhaseTransition(phase, nextComp, startStandComp, endStandComp) {
 function buildNavigationFromStaticData(staticData, schema, options = {}) {
   const profilesMap = options.wheelBaseByAircraft || STANDARD_WHEELBASES_M;
   const stIdx = indexDocumentGraph(staticData, schema.roots.static, schema);
-  const pkDict = resolveGraphNode(staticData.PKStaticEntities, stIdx);
-  const siDict = resolveGraphNode(staticData.StaticItems, stIdx);
+  const pkDict = getStaticEntitiesDict(staticData, stIdx);
+  const siDict = getEntityDefinitionsDict(staticData, stIdx);
 
   const rawTaxiNodes = [];
   const rawTaxiSegments = [];
@@ -276,7 +280,7 @@ function buildNavigationFromStaticData(staticData, schema, options = {}) {
 
   for (let i = 0; i < rawTaxiNodes.length; i++) {
     const { pk, obj } = rawTaxiNodes[i];
-    const tuple = unwrapReactive(obj.ReactivePosition, stIdx);
+    const tuple = getTaxiwayNodePositionRaw(obj, stIdx);
     const x = Array.isArray(tuple) && tuple.length >= 3 ? decodeQ32(tuple[0]) : 0;
     const z = Array.isArray(tuple) && tuple.length >= 3 ? decodeQ32(tuple[2]) : 0;
     nodes.push({ id: i, pk, x, z, obj });
@@ -297,7 +301,7 @@ function buildNavigationFromStaticData(staticData, schema, options = {}) {
   for (const { pk, obj } of openSegments) {
     const flags = Number(obj.Flags ?? 0);
     const directed = Boolean(obj.Directed);
-    const rawList = unwrapReactive(obj.Nodes, stIdx) || [];
+    const rawList = getSegmentNodesRaw(obj, stIdx);
     const segNodes = [];
     for (const r of rawList) {
       const nObj = resolveGraphNode(r, stIdx);
@@ -415,7 +419,8 @@ function buildNavigationFromStaticData(staticData, schema, options = {}) {
     if (!siK.startsWith('flight-plan:')) continue;
     const fp = resolveGraphNode(rawSi, stIdx);
     if (!fp) continue;
-    const acType = String(fp.AircraftType ?? '').trim();
+    const specObj = fp.Specification ? resolveGraphNode(fp.Specification, stIdx) : null;
+    const acType = String(fp.AircraftType ?? specObj?.AircraftType ?? '').trim();
     const wb = profilesMap.get(acType) ?? DEFAULT_WHEELBASE_M;
     const dep = resolveGraphNode(fp.InitialDeparture, stIdx);
     const arr = resolveGraphNode(fp.InitialArrival, stIdx);
@@ -440,7 +445,7 @@ function buildNavigationFromStaticData(staticData, schema, options = {}) {
     if (!navObj || typeof navObj !== 'object') return null;
     if (navObj.$type === 'ContextCross.Models.PushbackNavigationPoint') {
       const nodeObj = resolveGraphNode(navObj.Node, stIdx);
-      return nodeObj ? unwrapReactive(nodeObj.ReactivePosition, stIdx) : null;
+      return nodeObj ? getTaxiwayNodePositionRaw(nodeObj, stIdx) : null;
     }
     return navObj.Position;
   }
@@ -582,8 +587,8 @@ function buildNavigationFromStaticData(staticData, schema, options = {}) {
     if (!noseObj || !tailObj) {
       return { ok: false, reason: 'Stand is missing NosePosition or TailPosition reference' };
     }
-    const noseTuple = unwrapReactive(noseObj.ReactivePosition, stIdx);
-    const tailTuple = unwrapReactive(tailObj.ReactivePosition, stIdx);
+    const noseTuple = getTaxiwayNodePositionRaw(noseObj, stIdx);
+    const tailTuple = getTaxiwayNodePositionRaw(tailObj, stIdx);
     if (!Array.isArray(noseTuple) || noseTuple.length < 3 || !Array.isArray(tailTuple) || tailTuple.length < 3) {
       return { ok: false, reason: 'Stand NosePosition or TailPosition is missing Q32.32 coordinates' };
     }
@@ -889,8 +894,8 @@ function buildNavigationFromStaticData(staticData, schema, options = {}) {
     const noseObj = resolveGraphNode(standObj.NosePosition, stIdx);
     const tailObj = resolveGraphNode(standObj.TailPosition, stIdx);
     if (!noseObj || !tailObj) return [];
-    const noseTuple = unwrapReactive(noseObj.ReactivePosition, stIdx);
-    const tailTuple = unwrapReactive(tailObj.ReactivePosition, stIdx);
+    const noseTuple = getTaxiwayNodePositionRaw(noseObj, stIdx);
+    const tailTuple = getTaxiwayNodePositionRaw(tailObj, stIdx);
     if (!Array.isArray(noseTuple) || noseTuple.length < 3 || !Array.isArray(tailTuple) || tailTuple.length < 3) {
       return [];
     }
@@ -943,8 +948,8 @@ function buildNavigationFromStaticData(staticData, schema, options = {}) {
       return { issues, paths };
     }
 
-    const noseTuple = unwrapReactive(noseObj.ReactivePosition, stIdx);
-    const tailTuple = unwrapReactive(tailObj.ReactivePosition, stIdx);
+    const noseTuple = getTaxiwayNodePositionRaw(noseObj, stIdx);
+    const tailTuple = getTaxiwayNodePositionRaw(tailObj, stIdx);
     if (!Array.isArray(noseTuple) || noseTuple.length < 3 || !Array.isArray(tailTuple) || tailTuple.length < 3) {
       issues.push({
         standIdentifier: ident,
@@ -1108,7 +1113,7 @@ function buildNavigationFromStaticData(staticData, schema, options = {}) {
         continue;
       }
 
-      const nTuple = unwrapReactive(pbNode.ReactivePosition, stIdx);
+      const nTuple = getTaxiwayNodePositionRaw(pbNode, stIdx);
       const navPosTuple = getPushbackNavPositionTuple(matchingNav.obj);
       if (!Array.isArray(nTuple) || nTuple.length < 3 || !Array.isArray(navPosTuple) || navPosTuple.length < 3) {
         issues.push({

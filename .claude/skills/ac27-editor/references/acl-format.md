@@ -95,7 +95,7 @@ The three timeline sections inside `MetaData` hold frame entries with string `Ti
 
 ## GATCARC4 Storage v3 (Current Format)
 
-The 2026-11-12 game build ships **GATCARC4 storage version 3** (`gatcarc4-v3`) for every `.acl` (40 files across KDCA/KJFK/ZGSZ/ZSJN; EGLC is CSV-only). The editor detects it per file in `src/acl/archive.js` and routes it to `src/acl/v3/handler.js`; v1/v2/legacy-text stay on `legacy_handler.js`. The authoritative wire reference is `src/acl/v3/WIRE_CONTRACT.md`; the checked-in schema is `src/acl/v3/schema_ca34c2ab.json`.
+The `2026-12-28` game build ships **GATCARC4 storage version 3** (`gatcarc4-v3`) for every `.acl` (40 files across KDCA/KJFK/ZGSZ/ZSJN; EGLC is CSV-only), all using schema `4db0fe41…d5cc9e` (24 with 1 initial `MARF` frame, 16 with 0 `MARF` frames). The editor detects it per file in `src/acl/archive.js` and routes it to `src/acl/v3/handler.js`; v1/v2/legacy-text stay on `legacy_handler.js`. The authoritative wire reference is `src/acl/v3/WIRE_CONTRACT.md`; the bundled schema registry (`src/acl/v3/schema_registry.js`) supports `2bd31dff`, `ca34c2ab`, `cdbc147d`, `ecf78707`, `48e724d8`, and `4db0fe41`.
 
 ### Container framing
 
@@ -106,7 +106,7 @@ Header (NODS):
  [0..7]   "GATCARC4"
  [8..11]  storage version 3
  [12..15] header JSON length N
- [16..16+N)  UTF-8 JSON {schemaHash, archiveGuid, progressDisplayName, levelGuid, airportIcao}
+ [16..16+N)  UTF-8 JSON {schemaHash, archiveGuid, progressDisplayName, levelGuid, airportIcao[, isTutorial]}
  [16+N..48+N) SHA-256 of header JSON
  [48+N..52+N) "NODS"
 
@@ -135,7 +135,9 @@ Strict mode (`allowInterruptedTail: false`, the editor default) rejects truncate
 
 ### Schema-driven JSON graph
 
-The schema hash is the canonical (sorted-key, compact UTF-8) SHA-256 of the embedded schema: `ca34c2ab4444042a719e43df7896794fd87ceb05977556bd405dc51e59721510`. An unknown hash fails at open.
+The schema hash is the canonical (sorted-key, compact UTF-8) SHA-256 of the embedded schema (latest: `4db0fe41581a5cb438aee27d5e4b097f979497d688bca4005a1fa88b98d5cc9e`). An unknown hash fails at open.
+
+- **Key evolution in `48e724d8` / `4db0fe41`:** `StaticField` merges `PKStaticEntities` + `NonPKStaticEntities` into `StaticEntities`, renames `StaticItems` / `*StaticItem` to `EntityDefinitions` / `*Definition` (`externalAuthorities: ["StaticEntities", "EntityDefinitions"]`), unwraps `R3.ReactiveProperty` on static scenery (`TaxiwayNode.Position`, `TaxiwaySegment.Nodes`, `AirwaySegment.Nodes`, `Area.NodePositions`), moves `Area`s into `StaticEntities["singleton:areas"]` (`AreaCollection`), moves `BaseTime` into PascalCase `LevelConfig`, replaces `FlightPlanDefinition.AircraftType` with `Specification` (`AircraftSpecification`), adds `Definition` refs on runtime `FlightPlan`/`Jetway`/`PhysicalRunway`/`RadioChannel`, and requires non-null `Stand.Constraint` + `Runway.{LandingLimit, TakeoffLimit}` (`LevelValidation.ValidateStaticFieldKeys`).
 
 - **Roots:** `MetaData` and `RecentMessages` are plain JSON (no ids/type tags/array wrappers). `StaticData` (`StaticField`) and `RuntimeData` (`RuntimeField`) are Base64 UTF-8 JSON graph roots with independent positive-int string id namespaces (`"1"`, `"2"`, …).
 - **Nodes:** objects `{"$id": "<n>", ...members}` / back-ref `{"$ref": "<n>"}` / external static authority `{"$ref": "pk:<ConcreteType>:<PK>"}`; dictionaries `{"$id": "<n>", "<key>": <value>, ...}`; arrays `{"id": "<n>", "type": "<ElementType>[]", "values": [...]}`; reactive `{"id": "<n>", "value": <T>}`; lists are bare arrays; `Position3`/`Direction3`/`Displacement2` are bare integer tuples.
@@ -152,7 +154,7 @@ The schema hash is the canonical (sorted-key, compact UTF-8) SHA-256 of the embe
 
 On every flight save (`applyFlightEdits`), **all** checkpoint runtime aircraft are unconditionally re-synthesized from the flight schedule regardless of whether any individual flight's schedule changed (no preserved vs. re-synthesized split):
 
-- Every flight emits a fresh runtime `FlightPlan`, `Aircraft`, `AircraftAnimator`, and clean `Jetway` docking state (departures with `OffBlockTime > snapshotSec` dock earliest-first on jetway stands; departures with `OffBlockTime <= snapshotSec` are synthesized as undocked standalone parked aircraft at `_state: 10`, waiting for pushback on Ground).
+- Every flight emits a fresh runtime `FlightPlan`, `Aircraft`, `AircraftAnimator`, and clean `Jetway` docking state (departures with `OffBlockTime > snapshotSec` dock earliest-first on jetway stands; departures with `OffBlockTime <= snapshotSec` are synthesized as undocked standalone parked aircraft at `_state: 10`, waiting for pushback on Ground). On `4db0fe41`+ (`ApronService.Allocate` reserves single-leg arrivals for `[MinValue, MaxValue]` and departures for `[MinValue, OffBlockTime]`), `normalizeV3FlightsForGameCompat` assigns a unique stand per registration whenever free stands exist in the airport's stand pool.
 - `scrubRuntimeDependentsForFlightEdits()` unconditionally purges all pre-edit aircraft-bound runtime state from each checkpoint frame — `singleton:game-event-schedule.EventQueue` entries referencing any `aircraft:*` or `Aircraft` object (preventing stale `FrequencyUpdated` Tower→Ground events from firing against freshly synthesized arrivals with `SelectedRunwayExitIndex: -1` and crashing `CreateCaptainRequestTaxiWhenApproach`), `singleton:scoring-state` lists & `PlayerRequestedDepartureContacts`, `physical-runway:*._latestDepartureRoll`, `AircraftGroundIdleScoreStateEntity.RecordsByLeg`, and `frame.recentMessages` mentioning `aircraft:*` — while preserving non-aircraft system events.
 
 ### v3 pushback-path validation (`pushback_validation.js` + `ground_painter_save.js`)
@@ -180,7 +182,7 @@ Two additional v3-only startup invariants are enforced at both editor/MCP valida
 
 ### v3 callsign & voice audio allocation (`audio.js` + `callsign_validation.js`)
 
-During `FlightScheduleManager.ActivateInitialSchedule` → `TryAllocateCallsignReservation`, Unity checks that the flight plan's captain `Voice` is a valid captain in `Voices/voice_catalog.json` matching `Language`, has a recorded callsign clip in `StreamingAssets/radio_clip_durations.json` for **every** stored leg (`InitialArrival.CallSign` and `InitialDeparture.CallSign`), and that every active ATC voice in `Airports/<ICAO>/radio_channel_config.json` (plus `StaticField.RadioChannelConfigs` overrides) also carries a clip for that callsign. Note that language consistency alone is insufficient on v3 (e.g. `Yeager` is an `en` captain in `voice_catalog.json`, yet has zero `AXM*` / `ANA*` / `CAL*` clips in `radio_clip_durations.json`, whereas `CN-Captain-Young-EN` and `CN-Captain-Middle-Aged-EN` carry them).
+During `FlightScheduleManager.ActivateInitialSchedule` → `TryAllocateCallsignReservation`, Unity checks that the flight plan's captain `Voice` is a valid captain in `Voices/voice_catalog.json` matching `Language`, has a recorded callsign clip in `StreamingAssets/radio_clip_durations.json` for **every** stored leg (`InitialArrival.CallSign` and `InitialDeparture.CallSign`), and that every active ATC voice for that flight's language (`atcVoicesByLang[language]` from `Airports/<ICAO>/radio_channel_config.json` or `EntityDefinitions`/`StaticItems` `radio-channel:*`) also carries a clip for that callsign. Note that language consistency alone is insufficient on v3 (e.g. `Yeager` is an `en` captain in `voice_catalog.json`, yet has zero `AXM*` / `ANA*` / `CAL*` clips in `radio_clip_durations.json`, whereas `CN-Captain-Young-EN` and `CN-Captain-Middle-Aged-EN` carry them).
 
 - **Authoritative audio resolution (`src/acl/v3/audio.js` + `src/utils/gamePaths.js`):** Resolves `voice_catalog.json`, `radio_clip_durations.json`, and `Airports/<ICAO>/radio_channel_config.json` directly from the target `.acl` path (`gameRootFromLevelPath` + `airportIcaoFromLevelPath`) with mtime/size cache invalidation, exposing per-captain allocatable callsign lists (`allocatableByVoice` / `allocatableCallsignsByVoice`, `voiceCallsigns`), `atcCallsigns`, and capability flags (`hasCatalog`, `hasClipIndex`, `knownChannelConfig`).
 - **Pre-commit & pre-write gate (`src/acl/v3/callsign_validation.js`):** Wired into editor Save preflight (`validators.js`), MCP (`electron/api-server.js` `validateFlightObjects` + `applyCascades`), and the authoritative v3 save handlers (`v3/handler.js:saveToFile` + `v3/ground_painter_save.js:saveV3GroundPainterData`), throwing `CallsignAllocationError` with registration, callsign, leg direction, missing captain/ATC recording, and compatible captain voices **before** touching `.acl`, `.acl.bak`, `.csv`, or sidecars. Distinguishes an absent clip in a loaded index (`missing_captain_clip` / `missing_atc_clip`) from missing/unreadable metadata (`audio_metadata_unavailable`, enforced when `requireAudioMetadata` is set in E2E/Fuzz `--replace`). Existing invalid `.acl` files still open cleanly for repair, and legacy v1/v2 audio behavior is unchanged.

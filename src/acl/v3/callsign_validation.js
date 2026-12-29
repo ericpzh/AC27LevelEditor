@@ -27,6 +27,7 @@ const {
   dictEntries,
   indexDocumentGraph,
   resolveGraphNode,
+  getEntityDefinitionsDict,
 } = require('./graph');
 const {
   NON_CALLSIGN_PREFIXES,
@@ -92,7 +93,7 @@ function extractV3StaticPlansForCallsigns(container, schema = null) {
   if (!container || !container.staticData) return [];
   const resolvedSchema = schema || getSchemaForHash(container.header?.schemaHash);
   const stIdx = indexDocumentGraph(container.staticData, resolvedSchema.roots.static, resolvedSchema);
-  const siDict = resolveGraphNode(container.staticData.StaticItems, stIdx);
+  const siDict = getEntityDefinitionsDict(container.staticData, stIdx);
 
   const plans = [];
   for (const [pk, rawV] of dictEntries(siDict)) {
@@ -153,7 +154,7 @@ function extractV3StaticRadioChannelVoices(staticData, schema = null) {
   if (!resolvedSchema || !resolvedSchema.roots?.static) return empty;
 
   const stIdx = indexDocumentGraph(staticData, resolvedSchema.roots.static, resolvedSchema);
-  const siDict = resolveGraphNode(staticData.StaticItems, stIdx);
+  const siDict = getEntityDefinitionsDict(staticData, stIdx);
   const byLangSets = new Map();
 
   for (const [pk, rawV] of dictEntries(siDict)) {
@@ -620,8 +621,9 @@ function validateV3CallsignAllocation(container, schema = null, opts = {}) {
       if (!_voiceHasCallsignClip(cv, callSign, clipIndex, v3Audio.voiceCallsigns)) continue;
       const cvLang = voiceLanguages[cv] || '';
       if (effectiveChannelKnown && cvLang) {
-        if (!effectiveAtcVoicesByLang[cvLang]?.length) continue;
-        const atcOk = sessionAtcVoices.every((av) =>
+        const langAtc = effectiveAtcVoicesByLang[cvLang];
+        if (!langAtc?.length) continue;
+        const atcOk = langAtc.every((av) =>
           _voiceHasCallsignClip(av, callSign, clipIndex, v3Audio.atcCallsigns),
         );
         if (!atcOk) continue;
@@ -715,9 +717,12 @@ function validateV3CallsignAllocation(container, schema = null, opts = {}) {
         }
       }
 
-      // Session ATC clip check — enforced against every ATC voice for this language
-      if (sessionAtcVoices.length > 0) {
-        const missingAtcVoices = sessionAtcVoices.filter(
+      // Session ATC clip check — enforced against every ATC voice for this flight's language
+      const langAtcVoices = (language && effectiveAtcVoicesByLang[language]?.length)
+        ? effectiveAtcVoicesByLang[language]
+        : (!language ? sessionAtcVoices : []);
+      if (langAtcVoices.length > 0) {
+        const missingAtcVoices = langAtcVoices.filter(
           (av) => !_voiceHasCallsignClip(av, leg.callSign, clipIndex, v3Audio.atcCallsigns),
         );
         if (missingAtcVoices.length > 0) {

@@ -39,6 +39,16 @@ function extractFrameArray(input) {
   return null;
 }
 
+function toIsoDateTime(value, existingIso = null) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const s = value.trim();
+  if (/^\d{4}-\d{2}-\d{2}T/.test(s)) return s;
+  const datePrefix = (typeof existingIso === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(existingIso))
+    ? existingIso.slice(0, 11)
+    : '2000-01-01T';
+  return datePrefix + normalizeClockTime(s);
+}
+
 function applyConfigEdits(md, configPatch, schema = null) {
   if (!configPatch || typeof configPatch !== 'object') return false;
   if (!md.Config || typeof md.Config !== 'object') {
@@ -46,6 +56,7 @@ function applyConfigEdits(md, configPatch, schema = null) {
   }
   const cfg = md.Config;
   const hasCfgMember = (key) => !schema || schema.hasMember('ContextCross.Saves.LevelConfig', key);
+  const hasMetaBaseTime = !schema || schema.hasMember('ContextCross.Saves.LevelMetaData', 'BaseTime');
   let changed = false;
 
   const stringFields = [
@@ -72,6 +83,40 @@ function applyConfigEdits(md, configPatch, schema = null) {
     }
   }
 
+  // PascalCase LevelConfig fields (48e724d8+ / 4db0fe41+)
+  const pascalStringPairs = [
+    ['AirportIcao', 'airportIcao'],
+    ['ChannelFile', 'channelFile'],
+    ['RadioTemplateFileEN', 'radioTemplateFileEN'],
+    ['RadioTemplateFileZH', 'radioTemplateFileZH'],
+  ];
+  for (const [wireKey, patchKey] of pascalStringPairs) {
+    if (!hasCfgMember(wireKey)) continue;
+    const nextVal = configPatch[wireKey] !== undefined ? configPatch[wireKey] : configPatch[patchKey];
+    if (nextVal !== undefined && nextVal !== cfg[wireKey]) {
+      cfg[wireKey] = nextVal === null ? null : String(nextVal);
+      changed = true;
+    }
+  }
+
+  if (hasCfgMember('BaseTime')) {
+    const rawBt = configPatch.BaseTime ?? configPatch.baseTime ?? configPatch.startTime;
+    const nextBt = toIsoDateTime(rawBt, cfg.BaseTime);
+    if (nextBt && nextBt !== cfg.BaseTime) {
+      cfg.BaseTime = nextBt;
+      changed = true;
+    }
+  }
+
+  if (hasCfgMember('EndTime')) {
+    const rawEt = configPatch.EndTime ?? configPatch.endTime;
+    const nextEt = toIsoDateTime(rawEt, cfg.EndTime);
+    if (nextEt && nextEt !== cfg.EndTime) {
+      cfg.EndTime = nextEt;
+      changed = true;
+    }
+  }
+
   for (const boolKey of ['isSurfaceRadarTrafficHidden', 'usePercentOffset']) {
     if (!hasCfgMember(boolKey)) continue;
     if (typeof configPatch[boolKey] === 'boolean' && configPatch[boolKey] !== cfg[boolKey]) {
@@ -80,9 +125,29 @@ function applyConfigEdits(md, configPatch, schema = null) {
     }
   }
 
+  if (hasCfgMember('IsSurfaceRadarTrafficHidden')) {
+    const nextHidden = typeof configPatch.IsSurfaceRadarTrafficHidden === 'boolean'
+      ? configPatch.IsSurfaceRadarTrafficHidden
+      : configPatch.isSurfaceRadarTrafficHidden;
+    if (typeof nextHidden === 'boolean' && nextHidden !== cfg.IsSurfaceRadarTrafficHidden) {
+      cfg.IsSurfaceRadarTrafficHidden = nextHidden;
+      changed = true;
+    }
+  }
+
   if (hasCfgMember('tutorialScenario') && Number.isInteger(configPatch.tutorialScenario) && configPatch.tutorialScenario !== cfg.tutorialScenario) {
     cfg.tutorialScenario = configPatch.tutorialScenario;
     changed = true;
+  }
+
+  if (hasCfgMember('TutorialScenario')) {
+    const nextTut = Number.isInteger(configPatch.TutorialScenario)
+      ? configPatch.TutorialScenario
+      : configPatch.tutorialScenario;
+    if (Number.isInteger(nextTut) && nextTut !== cfg.TutorialScenario) {
+      cfg.TutorialScenario = nextTut;
+      changed = true;
+    }
   }
 
   // Displacement2 `offset` in meters
@@ -151,7 +216,7 @@ function applyConfigEdits(md, configPatch, schema = null) {
     }
   }
 
-  if (typeof editBaseTimeFromPatch(configPatch) === 'string') {
+  if (hasMetaBaseTime && typeof editBaseTimeFromPatch(configPatch) === 'string') {
     const nextBt = editBaseTimeFromPatch(configPatch);
     if (nextBt !== md.BaseTime) {
       md.BaseTime = nextBt;

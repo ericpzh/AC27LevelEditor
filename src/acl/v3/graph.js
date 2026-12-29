@@ -300,9 +300,91 @@ function resolveGraphNode(val, localGraph, staticAuth = null) {
 }
 
 function unwrapReactive(val, localGraph) {
+  if (Array.isArray(val)) return val;
   const resolved = resolveGraphNode(val, localGraph);
+  if (Array.isArray(resolved)) return resolved;
   if (!resolved || typeof resolved !== 'object') return undefined;
   return resolved.value;
+}
+
+/**
+ * Return the primary static entities dictionary (`StaticEntities` in `4db0fe41`+,
+ * `PKStaticEntities` in older v3 schemas), resolved through `localGraph` if needed.
+ */
+function getStaticEntitiesDict(staticData, localGraph = null) {
+  if (!staticData || typeof staticData !== 'object') return null;
+  const raw = staticData.StaticEntities !== undefined ? staticData.StaticEntities : staticData.PKStaticEntities;
+  return localGraph ? resolveGraphNode(raw, localGraph) : raw;
+}
+
+/**
+ * Return the entity definitions / static items dictionary (`EntityDefinitions` in `48e724d8`+,
+ * `StaticItems` in older v3 schemas), resolved through `localGraph` if needed.
+ */
+function getEntityDefinitionsDict(staticData, localGraph = null) {
+  if (!staticData || typeof staticData !== 'object') return null;
+  const raw = staticData.EntityDefinitions !== undefined ? staticData.EntityDefinitions : staticData.StaticItems;
+  return localGraph ? resolveGraphNode(raw, localGraph) : raw;
+}
+
+/**
+ * Read a `TaxiwayNode`'s raw Q32 position tuple, supporting both `Position` (`4db0fe41`+)
+ * and `ReactivePosition` (older v3 schemas).
+ */
+function getTaxiwayNodePositionRaw(node, localGraph = null) {
+  if (!node || typeof node !== 'object') return undefined;
+  if (Array.isArray(node.Position)) return node.Position;
+  return unwrapReactive(node.ReactivePosition, localGraph);
+}
+
+/**
+ * Read a segment's `Nodes` array (plain `List` in `4db0fe41`+, `ReactiveProperty<List>` in older v3).
+ */
+function getSegmentNodesRaw(seg, localGraph = null) {
+  if (!seg || typeof seg !== 'object') return [];
+  if (Array.isArray(seg.Nodes)) return seg.Nodes;
+  return unwrapReactive(seg.Nodes, localGraph) || [];
+}
+
+/**
+ * Read an `Area`'s `NodePositions` array (plain `List` in `4db0fe41`+, `ReactiveProperty<List>` in older v3).
+ */
+function getAreaNodePositionsRaw(area, localGraph = null) {
+  if (!area || typeof area !== 'object') return [];
+  if (Array.isArray(area.NodePositions)) return area.NodePositions;
+  return unwrapReactive(area.NodePositions, localGraph) || [];
+}
+
+/**
+ * Extract all `Area` objects from `StaticData`, supporting both `StaticEntities["singleton:areas"]`
+ * (`AreaCollection` in `4db0fe41`+) and legacy `NonPKStaticEntities` (older v3 schemas).
+ */
+function getStaticAreasRaw(staticData, localGraph = null) {
+  if (!staticData || typeof staticData !== 'object') return [];
+  const staticDict = getStaticEntitiesDict(staticData, localGraph);
+  if (staticDict) {
+    const areaCollRef = dictGet(staticDict, 'singleton:areas');
+    const areaColl = localGraph ? resolveGraphNode(areaCollRef, localGraph) : areaCollRef;
+    if (areaColl && Array.isArray(areaColl.Areas)) {
+      return areaColl.Areas.map((a) => (localGraph ? resolveGraphNode(a, localGraph) : a)).filter(Boolean);
+    }
+    // Fallback: scan for any AreaCollection in StaticEntities
+    for (const [, rawVal] of dictEntries(staticDict)) {
+      const node = localGraph ? resolveGraphNode(rawVal, localGraph) : rawVal;
+      if (node && node.$type === 'ContextCross.Models.AreaCollection' && Array.isArray(node.Areas)) {
+        return node.Areas.map((a) => (localGraph ? resolveGraphNode(a, localGraph) : a)).filter(Boolean);
+      }
+    }
+  }
+  const nonPk = Array.isArray(staticData.NonPKStaticEntities) ? staticData.NonPKStaticEntities : [];
+  const out = [];
+  for (const raw of nonPk) {
+    const node = localGraph ? resolveGraphNode(raw, localGraph) : raw;
+    if (node && node.$type === 'ContextCross.Models.Area') {
+      out.push(node);
+    }
+  }
+  return out;
 }
 
 function unwrapTypedArray(val, localGraph) {
@@ -513,5 +595,11 @@ module.exports = {
   resolveGraphNode,
   unwrapReactive,
   unwrapTypedArray,
+  getStaticEntitiesDict,
+  getEntityDefinitionsDict,
+  getTaxiwayNodePositionRaw,
+  getSegmentNodesRaw,
+  getAreaNodePositionsRaw,
+  getStaticAreasRaw,
   normalizeDocumentGraph,
 };
